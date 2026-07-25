@@ -33,7 +33,7 @@ START_NOTIFICATION_API_TIMEOUT = int(os.environ.get("VLLM_WEBGUI_START_NOTIFY_TI
 
 DEFAULT_IMAGE = "vllm/vllm-openai:latest"
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
-RUNNER_VERSION = "2026-07-12-container-duration-failed"
+RUNNER_VERSION = "2026-07-25-gpu-power-persistence"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
 PERCENT_RE = re.compile(r"(?<!\d)(100|[0-9]{1,2})(?:\.\d+)?%")
 SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)", re.IGNORECASE)
@@ -132,6 +132,21 @@ def docker_daemon_ready():
 
 def nvidia_smi_ok():
     return shutil.which("nvidia-smi") is not None and run(["nvidia-smi"]).returncode == 0
+
+
+def parse_watts(value):
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.upper() == "N/A":
+        return None
+    match = re.search(r"(-?\d+(?:\.\d+)?)", text)
+    if not match:
+        return None
+    try:
+        return round(float(match.group(1)), 2)
+    except ValueError:
+        return None
 
 
 def nvidia_container_toolkit_ok():
@@ -1727,12 +1742,28 @@ def memory_status():
 
 
 def gpu_status():
+    missing = {
+        "available": False,
+        "gpu_percent": 0,
+        "vram_percent": 0,
+        "vram_used": 0,
+        "vram_total": 0,
+        "temp": None,
+        "power_available": False,
+        "power_draw": None,
+        "power_limit": None,
+        "power_requested_limit": None,
+        "power_default_limit": None,
+        "power_min_limit": None,
+        "power_max_limit": None,
+        "power_percent": 0,
+    }
     if shutil.which("nvidia-smi") is None:
-        return {"available": False, "gpu_percent": 0, "vram_percent": 0, "vram_used": 0, "vram_total": 0, "temp": None}
+        return missing
     query = "utilization.gpu,memory.used,memory.total,temperature.gpu"
     proc = run(["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"], timeout=4)
     if proc.returncode != 0 or not proc.stdout.strip():
-        return {"available": False, "gpu_percent": 0, "vram_percent": 0, "vram_used": 0, "vram_total": 0, "temp": None}
+        return missing
     try:
         values = [part.strip() for part in proc.stdout.splitlines()[0].split(",")]
         gpu = float(values[0])
@@ -1740,7 +1771,8 @@ def gpu_status():
         total = int(float(values[2])) * 1024 * 1024
         temp = int(float(values[3]))
     except Exception:
-        return {"available": False, "gpu_percent": 0, "vram_percent": 0, "vram_used": 0, "vram_total": 0, "temp": None}
+        return missing
+    power = gpu_power_status()
     return {
         "available": True,
         "gpu_percent": round(max(0, min(100, gpu)), 1),
@@ -1748,7 +1780,87 @@ def gpu_status():
         "vram_used": used,
         "vram_total": total,
         "temp": temp,
+        **power,
     }
+
+
+def gpu_power_status():
+    empty = {
+        "power_available": False,
+        "power_draw": None,
+        "power_limit": None,
+        "power_requested_limit": None,
+        "power_default_limit": None,
+        "power_min_limit": None,
+        "power_max_limit": None,
+        "power_percent": 0,
+        "persistence_mode": False,
+    }
+    if shutil.which("nvidia-smi") is None:
+        return empty
+    proc = run(["nvidia-smi", "-q", "-d", "POWER"], timeout=5)
+    if proc.returncode != 0:
+        return empty
+    values = {}
+    for line in proc.stdout.splitlines():
+        if ":" not in line:
+            continue
+        key, raw_value = line.split(":", 1)
+        key = key.strip()
+        raw_value = raw_value.strip()
+        if key in {
+            "Instantaneous Power Draw",
+            "Average Power Draw",
+            "Current Power Limit",
+            "Requested Power Limit",
+            "Default Power Limit",
+            "Min Power Limit",
+            "Max Power Limit",
+        }:
+            values.setdefault(key, parse_watts(raw_value))
+    draw = values.get("Instantaneous Power Draw")
+    if draw is None:
+        draw = values.get("Average Power Draw")
+    limit = values.get("Current Power Limit")
+    percent = round(draw / limit * 100, 1) if draw is not None and limit else 0
+    persistence_proc = run(["nvidia-smi", "-i", "0", "--query-gpu=persistence_mode", "--format=csv,noheader,nounits"], timeout=4)
+    persistence_text = (persistence_proc.stdout or "").strip().splitlines()
+    persistence_mode = bool(persistence_text and persistence_text[0].strip().lower() in {"enabled", "1", "on", "yes", "true"})
+    return {
+        "power_available": draw is not None or limit is not None,
+        "power_draw": draw,
+        "power_limit": limit,
+        "power_requested_limit": values.get("Requested Power Limit"),
+        "power_default_limit": values.get("Default Power Limit"),
+        "power_min_limit": values.get("Min Power Limit"),
+        "power_max_limit": values.get("Max Power Limit"),
+        "power_percent": max(0, min(100, percent)),
+        "persistence_mode": persistence_mode,
+    }
+
+
+def set_gpu_persistence_mode(enabled):
+    proc = run(["nvidia-smi", "-i", "0", "-pm", "1" if enabled else "0"], timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "Persistence Mode konnte nicht gesetzt werden.").strip())
+
+
+def set_gpu_power_limit(limit, persistence_mode=None):
+    power = gpu_power_status()
+    if not power.get("power_available"):
+        raise RuntimeError("NVIDIA Power-Werte sind nicht verfuegbar.")
+    minimum = power.get("power_min_limit")
+    maximum = power.get("power_max_limit")
+    if minimum is not None and limit < minimum:
+        raise RuntimeError(f"Power Limit zu niedrig. Minimum: {minimum:g} W")
+    if maximum is not None and limit > maximum:
+        raise RuntimeError(f"Power Limit zu hoch. Maximum: {maximum:g} W")
+    if persistence_mode is not None:
+        set_gpu_persistence_mode(bool(persistence_mode))
+    proc = run(["nvidia-smi", "-i", "0", "-pl", str(int(round(limit)))], timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "Power Limit konnte nicht gesetzt werden.").strip())
+    return gpu_power_status()
 
 
 def disk_status():
@@ -2285,6 +2397,16 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/nvidia/repair":
                 job_id = start_background("repair nvidia docker", job_repair_nvidia)
                 self.send_json({"ok": True, "job_id": job_id})
+                return
+            if parsed.path == "/api/nvidia/power-limit":
+                data = self.read_json()
+                try:
+                    limit = float(data.get("limit"))
+                except (TypeError, ValueError):
+                    raise RuntimeError("Power Limit muss eine Zahl in Watt sein.")
+                persistence_mode = data.get("persistence_mode")
+                power = set_gpu_power_limit(limit, persistence_mode=bool(persistence_mode) if persistence_mode is not None else None)
+                self.send_json({"ok": True, "power": power})
                 return
             if parsed.path == "/api/notifications/test":
                 data = self.read_json()

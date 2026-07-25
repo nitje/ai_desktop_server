@@ -1,0 +1,42 @@
+# Ma Ni - v0.58
+#
+# ai_desktop_server - Unsloth Studio template
+# Generated/updated by ai_desktop_server_container.sh during installation.
+#
+services:
+  unsloth:
+    image: "unsloth/unsloth"
+    container_name: unsloth
+    restart: "unless-stopped"
+    shm_size: "16g"
+    ipc: host
+    ports:
+      - "38000:8000"
+      - "38888:8888"
+      - "2222:22"
+    environment:
+      - JUPYTER_PORT=8888
+      - JUPYTER_PASSWORD=changeme
+      - HF_HOME=/workspace/huggingface-cache
+      - HF_HUB_CACHE=/workspace/huggingface-cache/hub
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    volumes:
+      - ./work:/workspace/work
+      - ./datasets:/workspace/datasets
+      - ./outputs:/workspace/outputs
+      - ./work/models:/workspace/models
+      - ./work/models:/workspace/studio/models
+      - ./work/models:/workspace/work/models
+      - ./work/models:/home/unsloth/models
+      - ./work/models:/models
+      - ../../vllm_webgui/huggingface-cache:/workspace/huggingface-cache
+      - ../../gguf:/workspace/gguf
+      - ../../ComfyUI/models:/mnt/comfyui-models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

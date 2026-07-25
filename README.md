@@ -1,5 +1,5 @@
-# ai_desktop_server v0.57
-ai_desktop_server with vllm-webgui(docker) | LM Studio | VS Code | ComfyUI | OpenWebui | Ollama ... RTX 6000 Pro Workstation optimized
+# ai_desktop_server v0.58
+ai_desktop_server with vllm-webgui(docker) | LM Studio | VS Code | ComfyUI | OpenWebui | Ollama | unsloth ... RTX 6000 Pro Workstation optimized
 <br><br><br>
 Vorraussetzung:<br>
 Debian 13.5 mit Desktop gnome ist Vorinstalliert
@@ -45,13 +45,14 @@ vLLM Zusatzargumente:
 
 --kv-cache-dtype fp8_e4m3
 <br><br><br>
-# Aktualisierungen in v0.57 (nur ein Versionssprung)
-Design der Button auf der Hauptseite angepasst.
+# Aktualisierungen in v0.58 (nur ein Versionssprung)<br>
+Es wird in Systemauslastung zusätzlich POWER der GPU angezeigt und bei einem Klick darauf kann das Powerlimit gesetzt werden.<br>
 
-Zusätzliches script "ai_desktop_server_container.sh" mit dazugehörigen Ordner "container" - (Beta)
+Zusätzliches script "ai_desktop_server_container.sh" mit dazugehörigen Ordner "container" - (Beta)<br>
 <br>
 Damit kann "Open_Webui" Installiert werden um als Beispiel dort die vLLM Modelle zu nutzen.<br>
-Damit kann "Open_Webui_ollama" Installiert werden also mit ollama zusätzlich wodurch Modelle bereitgestellt werden können die von vLLM nicht Unterstützt werden.
+Damit kann "Open_Webui_ollama" Installiert werden also mit ollama zusätzlich wodurch Modelle bereitgestellt werden können die von vLLM nicht Unterstützt werden.<br>
+Damit kann "unsloth" Installiert werden womit man Modelle Trainieren kann.<br><br>
 Installation kann entsprechend mit i ausgeführt werden und Grundsätzlich muss wärend der Installation nichts angepasst werden, einfach mit ENTER durch Bestättigen.
 <br><br><br>
 # Bilder:

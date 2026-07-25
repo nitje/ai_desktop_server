@@ -238,6 +238,12 @@ label {
   margin-top: 14px;
 }
 
+.modal-info {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
 .disk-list {
   display: grid;
   gap: 8px;

@@ -20,6 +20,13 @@ const diskModalList = document.getElementById("diskModalList");
 const diskModalCloseBtn = document.getElementById("diskModalCloseBtn");
 const diskModalSaveBtn = document.getElementById("diskModalSaveBtn");
 const diskModalCancelBtn = document.getElementById("diskModalCancelBtn");
+const powerModal = document.getElementById("powerModal");
+const powerModalInfo = document.getElementById("powerModalInfo");
+const powerLimitInput = document.getElementById("powerLimitInput");
+const powerPersistenceInput = document.getElementById("powerPersistenceInput");
+const powerModalCloseBtn = document.getElementById("powerModalCloseBtn");
+const powerModalSaveBtn = document.getElementById("powerModalSaveBtn");
+const powerModalCancelBtn = document.getElementById("powerModalCancelBtn");
 const settingsModal = document.getElementById("settingsModal");
 const settingsModalCloseBtn = document.getElementById("settingsModalCloseBtn");
 const settingsModalSaveBtn = document.getElementById("settingsModalSaveBtn");
@@ -386,6 +393,11 @@ function formatTemp(value, unit = "C", missing = false) {
   const celsius = Number(value);
   const display = unit === "F" ? (celsius * 9 / 5) + 32 : celsius;
   return `${formatNumber(display, 0)}${unit}`;
+}
+
+function formatWatts(value) {
+  if (value === null || value === undefined || !Number.isFinite(Number(value))) return "-";
+  return `${formatNumber(Number(value), Number(value) % 1 ? 1 : 0)}W`;
 }
 
 function diskKey(disk) {
@@ -810,6 +822,12 @@ function renderSystemMetrics() {
       right: formatPercent(gpu.vram_percent || 0, !gpu.available),
       toggle: "vram-size",
     }),
+    metricBar("Power", gpu.power_percent || 0, {
+      missing: !gpu.available || !gpu.power_available,
+      center: `${formatWatts(gpu.power_draw)}/${formatWatts(gpu.power_limit)}`,
+      right: formatPercent(gpu.power_percent || 0, !gpu.power_available),
+      toggle: "power-limit",
+    }),
     metricBar("Temp", gpu.temp ?? 0, {
       missing: !gpu.available,
       center: formatTemp(gpu.temp, tempUnit, !gpu.available),
@@ -852,6 +870,64 @@ function closeDiskModal() {
   diskModal.classList.add("hidden");
 }
 
+function powerLimitRangeText(gpu) {
+  const parts = [];
+  if (Number.isFinite(Number(gpu.power_min_limit))) parts.push(`Min ${formatWatts(gpu.power_min_limit)}`);
+  if (Number.isFinite(Number(gpu.power_max_limit))) parts.push(`Max ${formatWatts(gpu.power_max_limit)}`);
+  if (Number.isFinite(Number(gpu.power_default_limit))) parts.push(`Default ${formatWatts(gpu.power_default_limit)}`);
+  return parts.join(" | ") || "Keine Min/Max-Werte gefunden.";
+}
+
+function renderPowerModal() {
+  const gpu = state?.system?.gpu || {};
+  const currentLimit = Number(gpu.power_limit || 0);
+  const minLimit = Number(gpu.power_min_limit || 0);
+  const maxLimit = Number(gpu.power_max_limit || 0);
+  powerModalInfo.innerHTML = `
+    <div class="status-pills">
+      ${badge(`Power Draw ${formatWatts(gpu.power_draw)}`, gpu.power_available ? "running" : "missing")}
+      ${badge(`Current Limit ${formatWatts(gpu.power_limit)}`, gpu.power_available ? "running" : "missing")}
+      ${badge(`Persistence ${gpu.persistence_mode ? "aktiv" : "aus"}`, gpu.available ? (gpu.persistence_mode ? "running" : "missing") : "missing")}
+    </div>
+    <small>${escapeHtml(powerLimitRangeText(gpu))}</small>
+  `;
+  powerLimitInput.value = currentLimit ? String(Math.round(currentLimit)) : "";
+  powerLimitInput.min = minLimit ? String(Math.ceil(minLimit)) : "1";
+  powerLimitInput.max = maxLimit ? String(Math.floor(maxLimit)) : "";
+  powerPersistenceInput.checked = !!gpu.persistence_mode;
+  powerPersistenceInput.disabled = !gpu.available;
+}
+
+function openPowerModal() {
+  renderPowerModal();
+  powerModal.classList.remove("hidden");
+}
+
+function closePowerModal() {
+  powerModal.classList.add("hidden");
+}
+
+async function applyPowerLimit() {
+  const limit = Number(powerLimitInput.value);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    alert("Bitte ein gueltiges Power Limit in Watt eingeben.");
+    return;
+  }
+  powerModalSaveBtn.disabled = true;
+  try {
+    await api("/api/nvidia/power-limit", {
+      method: "POST",
+      body: JSON.stringify({limit, persistence_mode: powerPersistenceInput.checked}),
+    });
+    await guardedPoll("system", refreshSystem);
+    closePowerModal();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    powerModalSaveBtn.disabled = false;
+  }
+}
+
 async function applyDiskSelection() {
   const keys = [...diskModalList.querySelectorAll("input[type='checkbox']:checked")].map((input) => input.value);
   await saveSelectedDisks(keys);
@@ -869,6 +945,9 @@ async function toggleSystemMetric(kind) {
     saveViewSettings({...viewSettings, vramSizeUnit: viewSettings.vramSizeUnit === "GB" ? "TB" : "GB"});
   } else if (kind === "disk-size") {
     saveViewSettings({...viewSettings, diskSizeUnit: viewSettings.diskSizeUnit === "GB" ? "TB" : "GB"});
+  } else if (kind === "power-limit") {
+    openPowerModal();
+    return;
   } else {
     return;
   }
@@ -1084,7 +1163,7 @@ async function refreshOverview() {
   const data = await api("/api/overview");
   state = {...(state || {}), ...data};
   const version = escapeHtml(state.runner_version || "local");
-  statusLine.innerHTML = `Version 0.57 - Hotfix: ${version} | &copy; 2026 <a href="https://interceptor.marconitschke.de/thread-157.html" target="_blank" rel="noopener noreferrer">Marco Nitschke</a> | <a href="https://hub.docker.com/u/nitje" target="_blank" rel="noopener noreferrer">DockerHub</a> | <a href="https://github.com/nitje" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener noreferrer">vLLM Projekt</a>`;
+  statusLine.innerHTML = `Version 0.58 - Hotfix: ${version} | &copy; 2026 <a href="https://interceptor.marconitschke.de/thread-157.html" target="_blank" rel="noopener noreferrer">Marco Nitschke</a> | <a href="https://hub.docker.com/u/nitje" target="_blank" rel="noopener noreferrer">DockerHub</a> | <a href="https://github.com/nitje" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener noreferrer">vLLM Projekt</a>`;
   renderNvidiaStatus();
 }
 
@@ -1460,6 +1539,12 @@ diskModalCancelBtn.addEventListener("click", closeDiskModal);
 diskModalCloseBtn.addEventListener("click", closeDiskModal);
 diskModal.addEventListener("click", (event) => {
   if (event.target.dataset.closeModal === "disk") closeDiskModal();
+});
+powerModalSaveBtn.addEventListener("click", applyPowerLimit);
+powerModalCancelBtn.addEventListener("click", closePowerModal);
+powerModalCloseBtn.addEventListener("click", closePowerModal);
+powerModal.addEventListener("click", (event) => {
+  if (event.target.dataset.closeModal === "power") closePowerModal();
 });
 settingsModalSaveBtn.addEventListener("click", applySettings);
 settingsModalResetBtn.addEventListener("click", resetSettings);

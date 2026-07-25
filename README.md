@@ -1,4 +1,4 @@
-# ai_desktop_server v0.58
+# ai_desktop_server v0.60
 ai_desktop_server with vllm-webgui(docker) | LM Studio | VS Code | ComfyUI | OpenWebui | Ollama | unsloth ... RTX 6000 Pro Workstation optimized
 <br><br><br>
 Vorraussetzung:<br>
@@ -45,15 +45,10 @@ vLLM Zusatzargumente:
 
 --kv-cache-dtype fp8_e4m3
 <br><br><br>
-# Aktualisierungen in v0.58 (nur ein Versionssprung)<br>
-Es wird in Systemauslastung zusätzlich POWER der GPU angezeigt und bei einem Klick darauf kann das Powerlimit gesetzt werden.<br>
-
-Zusätzliches script "ai_desktop_server_container.sh" mit dazugehörigen Ordner "container" - (Beta)<br>
-<br>
-Damit kann "Open_Webui" Installiert werden um als Beispiel dort die vLLM Modelle zu nutzen.<br>
-Damit kann "Open_Webui_ollama" Installiert werden also mit ollama zusätzlich wodurch Modelle bereitgestellt werden können die von vLLM nicht Unterstützt werden.<br>
-Damit kann "unsloth" Installiert werden womit man Modelle Trainieren kann.<br><br>
-Installation kann entsprechend mit i ausgeführt werden und Grundsätzlich muss wärend der Installation nichts angepasst werden, einfach mit ENTER durch Bestättigen.
+# Aktualisierungen in v0.60 (nur ein Versionssprung)<br>
+- Design Anpassung beim Bearbeiten mit ausgeblendeten "Container anlegen / bearbeiten"<br><br>
+- Design Anpassung in Container-Card für externe Container die nichts mit vllm zu tun haben als beispiel "ai_desktop_server_container.sh"<br><br>
+- Mit HOTFIX: 2026-07-25-external-containers
 <br><br><br>
 # Bilder:
 <br>

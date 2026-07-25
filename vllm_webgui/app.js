@@ -27,6 +27,9 @@ const powerPersistenceInput = document.getElementById("powerPersistenceInput");
 const powerModalCloseBtn = document.getElementById("powerModalCloseBtn");
 const powerModalSaveBtn = document.getElementById("powerModalSaveBtn");
 const powerModalCancelBtn = document.getElementById("powerModalCancelBtn");
+const formModal = document.getElementById("formModal");
+const formModalMount = document.getElementById("formModalMount");
+const formModalCloseBtn = document.getElementById("formModalCloseBtn");
 const settingsModal = document.getElementById("settingsModal");
 const settingsModalCloseBtn = document.getElementById("settingsModalCloseBtn");
 const settingsModalSaveBtn = document.getElementById("settingsModalSaveBtn");
@@ -87,6 +90,10 @@ let showAllContainers = false;
 let runtimeEditMode = false;
 let runtimeEditDrafts = {};
 let settingsSecretBuffer = "";
+let formInModal = false;
+
+const formHomeMarker = document.createComment("container-form-home");
+form.parentNode.insertBefore(formHomeMarker, form);
 
 const defaultPollSettings = {
   overview: 5000,
@@ -735,7 +742,11 @@ function renderNotificationDiskLimits(notificationSettings = readNotificationSet
 function applyCardVisibility(settings = readCardSettings()) {
   overviewCard.classList.toggle("hidden", !settings.overview);
   systemCard.classList.toggle("hidden", !settings.system);
-  form.classList.toggle("hidden", !settings.form);
+  if (formInModal) {
+    form.classList.remove("hidden");
+  } else {
+    form.classList.toggle("hidden", !settings.form);
+  }
   logsCard.classList.toggle("hidden", !settings.logs);
 }
 
@@ -1160,11 +1171,44 @@ function toggleModelFormat() {
     : "Normale Hugging-Face-Repo-ID, z.B. Qwen/Qwen3-0.6B.";
 }
 
+function restoreFormHome() {
+  if (!formInModal) return;
+  formHomeMarker.parentNode.insertBefore(form, formHomeMarker.nextSibling);
+  form.classList.remove("modal-form");
+  formInModal = false;
+  applyCardVisibility();
+}
+
+function openFormModal(item = {}) {
+  fillForm(item);
+  formModalMount.appendChild(form);
+  form.classList.remove("hidden");
+  form.classList.add("modal-form");
+  formInModal = true;
+  formModal.classList.remove("hidden");
+}
+
+function closeFormModal(reset = true) {
+  formModal.classList.add("hidden");
+  restoreFormHome();
+  if (reset) fillForm();
+}
+
+function editContainer(item) {
+  if (readCardSettings().form === false) {
+    openFormModal(item);
+    return;
+  }
+  if (formInModal) closeFormModal(false);
+  fillForm(item);
+  form.scrollIntoView({behavior: "smooth", block: "start"});
+}
+
 async function refreshOverview() {
   const data = await api("/api/overview");
   state = {...(state || {}), ...data};
   const version = escapeHtml(state.runner_version || "local");
-  statusLine.innerHTML = `Version 0.58 - Hotfix: ${version} | &copy; 2026 <a href="https://interceptor.marconitschke.de/thread-157.html" target="_blank" rel="noopener noreferrer">Marco Nitschke</a> | <a href="https://hub.docker.com/u/nitje" target="_blank" rel="noopener noreferrer">DockerHub</a> | <a href="https://github.com/nitje" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener noreferrer">vLLM Projekt</a>`;
+  statusLine.innerHTML = `Version 0.60 - Hotfix: ${version} | &copy; 2026 <a href="https://interceptor.marconitschke.de/thread-157.html" target="_blank" rel="noopener noreferrer">Marco Nitschke</a> | <a href="https://hub.docker.com/u/nitje" target="_blank" rel="noopener noreferrer">DockerHub</a> | <a href="https://github.com/nitje" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://github.com/vllm-project/vllm" target="_blank" rel="noopener noreferrer">vLLM Projekt</a>`;
   renderNvidiaStatus();
 }
 
@@ -1217,7 +1261,8 @@ function containerSortValue(container, field) {
     return Object.prototype.hasOwnProperty.call(ranks, container.status) ? ranks[container.status] : 1;
   }
   if (field === "api_ready") return container.api_ready ? 1 : 0;
-  return Number(container.port || 0);
+  const port = Number(container.port || 0);
+  return port > 0 ? port : null;
 }
 
 function compareContainerValues(aValue, bValue, direction) {
@@ -1262,15 +1307,19 @@ function containerSearchText(container) {
     container.status,
     apiStatus,
     container.profile,
+    container.external ? "extern external docker" : "",
     container.model_format,
     container.model,
+    container.image,
     container.gguf_repo,
     container.gguf_file,
     container.gguf_url,
     container.tokenizer,
     container.hf_config_path,
     container.port,
+    container.port_label,
     autostart,
+    container.autostart_label,
     configStatus,
     container.api_url,
     container.api_models_url,
@@ -1339,7 +1388,10 @@ function renderRows() {
     containerLimitToggleBtn.textContent = showAllContainers ? "Weniger anzeigen" : "Alle anzeigen";
   }
   rows.innerHTML = visibleContainers.map((c) => {
-    const modelCell = c.model_format === "gguf"
+    const isExternal = !!c.external;
+    const modelCell = isExternal
+      ? `${escapeHtml(c.model || c.image || "Docker Container")}<br><small>Docker Image</small>`
+      : c.model_format === "gguf"
       ? `${escapeHtml(c.model)}<br><small>GGUF: ${renderGgufSource(c)}</small>${modelSizeLine(c)}`
       : `${escapeHtml(c.model)}${hfLink(c.model)}${modelSizeLine(c)}`;
     const startStopAction = c.status === "running" ? "stop" : "start";
@@ -1349,25 +1401,19 @@ function renderRows() {
     const notifyDisabled = !c.notifications_available;
     const notifyClass = notifyEnabled ? "notify-enabled" : "secondary";
     const notifyTitle = notifyDisabled ? "Erst Benachrichtigungen in den Einstellungen einrichten" : (notifyEnabled ? "Benachrichtigung deaktivieren" : "Benachrichtigung aktivieren");
-    return `
-    <tr>
-      <td><strong>${escapeHtml(c.name)}</strong><br>${runtimeLine(c.name, c.runtime_status)}${throughputLine(c.throughput_status)}</td>
-      <td>${badge(c.status, c.status)}${c.config_current ? "" : "<br><small>Config geaendert</small>"}</td>
-      <td class="api-status-cell">
+    const apiCell = isExternal
+      ? `${badge("Extern", "missing")}<div class="api-detail-line"><small>nicht von WebGUI verwaltet</small></div>`
+      : `
         <div class="api-status-block">
           ${badge(c.api_ready ? "API bereit" : "API nicht bereit", c.api_ready ? "running" : "missing")}
           <div class="api-detail-line">
             ${c.api_ready ? `<a class="api-link" href="${escapeHtml(c.api_models_url)}" title="${escapeHtml(c.api_models_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.api_models_url)}</a>` : (c.diagnostic ? `<small class="diagnostic" title="${escapeHtml(c.diagnostic)}">${escapeHtml(c.diagnostic)}</small>` : `<span class="api-placeholder">&nbsp;</span>`)}
           </div>
         </div>
-      </td>
-      <td>${progressBar(c.download_progress, c.startup_status)}</td>
-      <td>${escapeHtml(c.profile)}</td>
-      <td>${modelCell}</td>
-      <td>${escapeHtml(c.port)}</td>
-      <td>${c.autostart ? "ja" : "nein"}</td>
-      <td>
-        <div class="actions">
+      `;
+    const actionsCell = isExternal
+      ? `<button data-act="${startStopAction}" data-name="${escapeHtml(c.name)}" class="${startStopClass}">${startStopLabel}</button>`
+      : `
           <button data-act="edit" data-name="${escapeHtml(c.name)}" class="secondary">Bearbeiten</button>
           <button data-act="${startStopAction}" data-name="${escapeHtml(c.name)}" class="${startStopClass}">${startStopLabel}</button>
           <button data-act="notify" data-name="${escapeHtml(c.name)}" class="${notifyClass}" title="${escapeHtml(notifyTitle)}" ${notifyDisabled ? "disabled" : ""}>NTFY</button>
@@ -1375,6 +1421,22 @@ function renderRows() {
           <button data-act="logs" data-name="${escapeHtml(c.name)}" class="secondary">Logs</button>
           <button data-act="cache" data-name="${escapeHtml(c.name)}" class="danger">HF Cache</button>
           <button data-act="remove" data-name="${escapeHtml(c.name)}" class="danger">Deinstallieren</button>
+        `;
+    return `
+    <tr>
+      <td><strong>${escapeHtml(c.name)}</strong><br>${runtimeLine(c.name, c.runtime_status)}${throughputLine(c.throughput_status)}</td>
+      <td>${badge(c.status, c.status)}${!isExternal && !c.config_current ? "<br><small>Config geaendert</small>" : ""}</td>
+      <td class="api-status-cell">
+        ${apiCell}
+      </td>
+      <td>${isExternal ? "-" : progressBar(c.download_progress, c.startup_status)}</td>
+      <td>${escapeHtml(c.profile)}</td>
+      <td>${modelCell}</td>
+      <td>${escapeHtml(c.port_label || c.port || "-")}</td>
+      <td>${isExternal ? escapeHtml(c.autostart_label || "-") : (c.autostart ? "ja" : "nein")}</td>
+      <td>
+        <div class="actions">
+          ${actionsCell}
         </div>
       </td>
     </tr>
@@ -1428,6 +1490,7 @@ async function loadLogs(name) {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  const submitFromModal = formInModal;
   try {
     const data = formData();
     if (state && isPortUsed(data.port, data.old_name)) {
@@ -1436,6 +1499,7 @@ form.addEventListener("submit", async (event) => {
     }
     const result = await api("/api/containers", {method: "POST", body: JSON.stringify(data)});
     fillForm();
+    if (submitFromModal) closeFormModal(false);
     selectedName = null;
     selectedJob = null;
     await refresh();
@@ -1460,7 +1524,7 @@ rows.addEventListener("click", async (event) => {
   button.disabled = true;
   try {
     if (action === "edit") {
-      fillForm(item);
+      editContainer(item);
       return;
     } else if (action === "runtime-save") {
       const input = button.closest(".runtime-edit")?.querySelector("[data-runtime-input]");
@@ -1546,6 +1610,10 @@ powerModalCancelBtn.addEventListener("click", closePowerModal);
 powerModalCloseBtn.addEventListener("click", closePowerModal);
 powerModal.addEventListener("click", (event) => {
   if (event.target.dataset.closeModal === "power") closePowerModal();
+});
+formModalCloseBtn.addEventListener("click", () => closeFormModal());
+formModal.addEventListener("click", (event) => {
+  if (event.target.dataset.closeModal === "form") closeFormModal();
 });
 settingsModalSaveBtn.addEventListener("click", applySettings);
 settingsModalResetBtn.addEventListener("click", resetSettings);

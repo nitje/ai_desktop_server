@@ -34,7 +34,7 @@ START_NOTIFICATION_API_TIMEOUT = int(os.environ.get("VLLM_WEBGUI_START_NOTIFY_TI
 
 DEFAULT_IMAGE = "vllm/vllm-openai:latest"
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
-RUNNER_VERSION = "2026-07-25-gpu-power-boot-safe"
+RUNNER_VERSION = "2026-07-25-external-containers"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
 PERCENT_RE = re.compile(r"(?<!\d)(100|[0-9]{1,2})(?:\.\d+)?%")
 SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)", re.IGNORECASE)
@@ -1120,6 +1120,47 @@ def container_hf_token(name):
     return ""
 
 
+def docker_container_image(name):
+    proc = run(["docker", "inspect", "-f", "{{.Config.Image}}", name])
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def docker_container_restart_policy(name):
+    proc = run(["docker", "inspect", "-f", "{{.HostConfig.RestartPolicy.Name}}", name])
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def docker_container_ports(name):
+    proc = run(["docker", "port", name])
+    if proc.returncode != 0:
+        return {"label": "", "first_port": 0}
+    labels = []
+    first_port = 0
+    for line in proc.stdout.splitlines():
+        if "->" not in line:
+            continue
+        container_port, host = [part.strip() for part in line.split("->", 1)]
+        host_port = 0
+        if ":" in host:
+            try:
+                host_port = int(host.rsplit(":", 1)[1])
+            except ValueError:
+                host_port = 0
+        if not first_port and host_port:
+            first_port = host_port
+        labels.append(f"{host_port}:{container_port}" if host_port else container_port)
+    return {"label": ", ".join(labels), "first_port": first_port}
+
+
+def docker_container_names():
+    if not docker_available():
+        return []
+    proc = run(["docker", "ps", "-a", "--format", "{{.Names}}"])
+    if proc.returncode != 0:
+        return []
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
 def container_runtime_current(name, item):
     return (
         container_labels(name).get("ai.vllm.webgui.config") == config_hash(item)
@@ -1620,7 +1661,14 @@ def notify_container_start_when_ready(job_id, name, item):
 def job_start_container(job_id, name):
     item = find_config(name)
     if not item:
-        raise RuntimeError("Container-Konfiguration nicht gefunden")
+        if not container_exists(name):
+            raise RuntimeError("Container-Konfiguration nicht gefunden")
+        if container_running(name):
+            append_job(job_id, "Externer Container laeuft bereits.")
+            return
+        stream_command(job_id, ["docker", "start", name])
+        append_job(job_id, "Externer Container wurde gestartet.")
+        return
     ensure_port_free(item["port"], name)
     exists_before = container_exists(name)
     runtime_current = exists_before and container_runtime_current(name, item)
@@ -2182,6 +2230,43 @@ def docker_status_for(item):
     }
 
 
+def external_docker_status_for(name):
+    status = "running" if container_running(name) else "stopped"
+    ports = docker_container_ports(name)
+    image = docker_container_image(name)
+    restart_policy = docker_container_restart_policy(name)
+    return {
+        "name": name,
+        "external": True,
+        "status": status,
+        "api_status": "external",
+        "api_ready": False,
+        "api_url": "",
+        "api_models_url": "",
+        "diagnostic": "",
+        "startup_status": {"text": "", "title": "", "sort_seconds": None},
+        "runtime_status": {"text": "Externer Container", "total_seconds": 0, "active": False},
+        "throughput_status": {},
+        "runtime_total_seconds": 0,
+        "runtime_total_text": "Externer Container",
+        "download_progress": {"percent": None, "active": False, "label": "-"},
+        "model_size_bytes": 0,
+        "model_size_label": "",
+        "config_current": True,
+        "profile": "extern",
+        "model_format": "external",
+        "model": image or "Docker Container",
+        "image": image,
+        "port": ports["first_port"],
+        "port_label": ports["label"],
+        "autostart": restart_policy not in ("", "no"),
+        "autostart_label": restart_policy or "no",
+        "notify": False,
+        "notifications_available": False,
+        "url": "",
+    }
+
+
 def tail_logs(name, lines=160):
     if not docker_available():
         return ""
@@ -2196,14 +2281,20 @@ def container_status():
     ui_settings = load_ui_settings()
     notify_available = notifications_available(ui_settings)
     containers = []
+    configured_names = {item.get("name") for item in cfg_items}
     for item in cfg_items:
         merged = dict(item)
         merged.pop("hf_token", None)
         merged["hf_token_set"] = bool(item.get("hf_token"))
         merged["notify"] = bool(item.get("notify"))
         merged["notifications_available"] = notify_available
+        merged["external"] = False
         merged.update(docker_status_for(item))
         containers.append(merged)
+    for name in docker_container_names():
+        if name in configured_names:
+            continue
+        containers.append(external_docker_status_for(name))
     containers.sort(key=lambda c: (int(c.get("port", 0)), c.get("name", "")))
     return {
         "containers": containers,

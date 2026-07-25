@@ -233,6 +233,22 @@ label {
   z-index: 1;
 }
 
+.form-modal-panel {
+  max-width: 760px;
+  width: min(760px, 100%);
+}
+
+.modal-form {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+}
+
+.modal-form > h2 {
+  display: none;
+}
+
 .modal-actions {
   justify-content: flex-end;
   margin-top: 14px;

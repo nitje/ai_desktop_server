@@ -27,13 +27,14 @@ HF_CACHE_BASE = Path(os.environ.get("VLLM_WEBGUI_HF_CACHE_DIR", str(BASE_DIR / "
 STATIC_DIR = Path(os.environ.get("VLLM_WEBGUI_STATIC_DIR", str(BASE_DIR / "static")))
 STARTUP_STATS_FILE = Path(os.environ.get("VLLM_WEBGUI_STARTUP_STATS", str(BASE_DIR / "startup_stats.json")))
 UI_SETTINGS_FILE = Path(os.environ.get("VLLM_WEBGUI_UI_SETTINGS", str(BASE_DIR / "ui_settings.json")))
+NVIDIA_POWER_FILE = Path(os.environ.get("VLLM_WEBGUI_NVIDIA_POWER", str(BASE_DIR / "nvidia_power.json")))
 HOST = os.environ.get("VLLM_WEBGUI_HOST", "0.0.0.0")
 PORT = int(os.environ.get("VLLM_WEBGUI_PORT", "18000"))
 START_NOTIFICATION_API_TIMEOUT = int(os.environ.get("VLLM_WEBGUI_START_NOTIFY_TIMEOUT", "1800"))
 
 DEFAULT_IMAGE = "vllm/vllm-openai:latest"
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
-RUNNER_VERSION = "2026-07-25-gpu-power-persistence"
+RUNNER_VERSION = "2026-07-25-gpu-power-boot-safe"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
 PERCENT_RE = re.compile(r"(?<!\d)(100|[0-9]{1,2})(?:\.\d+)?%")
 SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)", re.IGNORECASE)
@@ -49,6 +50,7 @@ jobs_lock = threading.Lock()
 config_lock = threading.Lock()
 startup_lock = threading.Lock()
 ui_settings_lock = threading.Lock()
+power_settings_lock = threading.Lock()
 cpu_lock = threading.Lock()
 notification_lock = threading.Lock()
 last_cpu_sample = None
@@ -147,6 +149,41 @@ def parse_watts(value):
         return round(float(match.group(1)), 2)
     except ValueError:
         return None
+
+
+def normalize_nvidia_power_settings(data):
+    data = data if isinstance(data, dict) else {}
+    limit = parse_watts(data.get("power_limit"))
+    return {
+        "enabled": data.get("enabled", True) is not False,
+        "power_limit": limit,
+        "persistence_mode": bool(data.get("persistence_mode", False)),
+        "updated_at": str(data.get("updated_at", "") or ""),
+    }
+
+
+def load_nvidia_power_settings():
+    with power_settings_lock:
+        if not NVIDIA_POWER_FILE.exists():
+            return normalize_nvidia_power_settings({})
+        try:
+            return normalize_nvidia_power_settings(json.loads(NVIDIA_POWER_FILE.read_text(encoding="utf-8")))
+        except Exception:
+            return normalize_nvidia_power_settings({})
+
+
+def save_nvidia_power_settings(power_limit, persistence_mode):
+    settings = normalize_nvidia_power_settings({
+        "enabled": True,
+        "power_limit": power_limit,
+        "persistence_mode": persistence_mode,
+        "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    with power_settings_lock:
+        BASE_DIR.mkdir(parents=True, exist_ok=True)
+        NVIDIA_POWER_FILE.write_text(json.dumps(settings, indent=2, sort_keys=True), encoding="utf-8")
+        os.chmod(NVIDIA_POWER_FILE, 0o600)
+    return settings
 
 
 def nvidia_container_toolkit_ok():
@@ -1845,22 +1882,59 @@ def set_gpu_persistence_mode(enabled):
         raise RuntimeError((proc.stderr or proc.stdout or "Persistence Mode konnte nicht gesetzt werden.").strip())
 
 
-def set_gpu_power_limit(limit, persistence_mode=None):
-    power = gpu_power_status()
-    if not power.get("power_available"):
-        raise RuntimeError("NVIDIA Power-Werte sind nicht verfuegbar.")
+def validate_gpu_power_limit(power, limit):
     minimum = power.get("power_min_limit")
     maximum = power.get("power_max_limit")
     if minimum is not None and limit < minimum:
         raise RuntimeError(f"Power Limit zu niedrig. Minimum: {minimum:g} W")
     if maximum is not None and limit > maximum:
         raise RuntimeError(f"Power Limit zu hoch. Maximum: {maximum:g} W")
+
+
+def set_gpu_power_limit(limit, persistence_mode=None, save_settings=True):
+    power = gpu_power_status()
+    if not power.get("power_available"):
+        raise RuntimeError("NVIDIA Power-Werte sind nicht verfuegbar.")
+    validate_gpu_power_limit(power, limit)
     if persistence_mode is not None:
         set_gpu_persistence_mode(bool(persistence_mode))
     proc = run(["nvidia-smi", "-i", "0", "-pl", str(int(round(limit)))], timeout=10)
     if proc.returncode != 0:
         raise RuntimeError((proc.stderr or proc.stdout or "Power Limit konnte nicht gesetzt werden.").strip())
+    if save_settings:
+        save_nvidia_power_settings(limit, bool(persistence_mode) if persistence_mode is not None else power.get("persistence_mode", False))
     return gpu_power_status()
+
+
+def apply_saved_nvidia_power_settings():
+    settings = load_nvidia_power_settings()
+    limit = settings.get("power_limit")
+    if not settings.get("enabled") or limit is None:
+        return
+    try:
+        power = gpu_power_status()
+        if not power.get("power_available"):
+            print("vLLM WebGUI NVIDIA Power: keine Power-Werte verfuegbar, ueberspringe Reapply.", flush=True)
+            return
+        validate_gpu_power_limit(power, limit)
+        set_gpu_power_limit(limit, persistence_mode=settings.get("persistence_mode", False), save_settings=False)
+        print(f"vLLM WebGUI NVIDIA Power: {limit:g} W re-applied, persistence={settings.get('persistence_mode', False)}", flush=True)
+    except Exception as exc:
+        print(f"vLLM WebGUI NVIDIA Power: gespeichertes Limit nicht angewendet: {exc}", flush=True)
+
+
+def nvidia_power_reapply_loop():
+    for _ in range(60):
+        if nvidia_smi_ok():
+            apply_saved_nvidia_power_settings()
+            return
+        time.sleep(2)
+    print("vLLM WebGUI NVIDIA Power: nvidia-smi nach 120s nicht bereit, ueberspringe Reapply.", flush=True)
+
+
+def start_nvidia_power_reconciler():
+    thread = threading.Thread(target=nvidia_power_reapply_loop, daemon=True)
+    thread.start()
 
 
 def disk_status():
@@ -2485,6 +2559,7 @@ def main():
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     start_autostart_reconciler()
     start_runtime_monitor()
+    start_nvidia_power_reconciler()
     print(f"vLLM WebGUI listening on http://{HOST}:{PORT}/", flush=True)
     server.serve_forever()
 

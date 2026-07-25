@@ -890,6 +890,7 @@ function renderPowerModal() {
       ${badge(`Persistence ${gpu.persistence_mode ? "aktiv" : "aus"}`, gpu.available ? (gpu.persistence_mode ? "running" : "missing") : "missing")}
     </div>
     <small>${escapeHtml(powerLimitRangeText(gpu))}</small>
+    <small>Gespeicherter Wert wird beim WebGUI/Systemstart erneut angewendet, aber nur innerhalb der aktuell erlaubten Min/Max-Grenzen.</small>
   `;
   powerLimitInput.value = currentLimit ? String(Math.round(currentLimit)) : "";
   powerLimitInput.min = minLimit ? String(Math.ceil(minLimit)) : "1";

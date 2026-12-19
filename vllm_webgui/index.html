@@ -34,6 +34,8 @@
         <button type="button" id="addDiskBtn" class="icon-button" title="HDDs auswaehlen">+</button>
       </div>
       <div id="systemMetrics" class="system-metrics">Lade...</div>
+      <div id="fanMetrics" class="system-metrics fan-metrics"></div>
+      <div id="psuMetrics" class="system-metrics psu-metrics"></div>
     </section>
 
     <section class="panel">
@@ -86,6 +88,7 @@
         <label>Modellformat
           <select id="modelFormat">
             <option value="hf">Hugging Face / Transformers</option>
+            <option value="hf_mirror">Hugging Face Mirror</option>
             <option value="gguf">GGUF</option>
           </select>
         </label>
@@ -98,6 +101,19 @@
           <input id="model" value="Qwen/Qwen3-0.6B">
           <small id="modelHint">Normale Hugging-Face-Repo-ID, z.B. Qwen/Qwen3-0.6B.</small>
         </label>
+
+        <label id="mirrorEndpointField" class="hidden">Mirror-Adresse
+          <input id="mirrorEndpoint" placeholder="nas.example.lan:49003" disabled>
+          <small>Adresse und Port des Mirrors. HTTPS wird automatisch ergänzt.</small>
+        </label>
+
+        <details id="mirrorTlsField" class="field-group hidden">
+          <summary>TLS-Zertifikat (optional)</summary>
+          <label>CA-Datei auf dem Docker-Host
+            <input id="mirrorCaPath" placeholder="/volume1/docker/huggingface_mirror/zertifikat/ca.crt" disabled>
+            <small>Für die lokale Mirror-CA den absoluten Pfad zu ca.crt angeben.</small>
+          </label>
+        </details>
 
         <div id="ggufFields" class="field-group hidden">
           <label>GGUF Repo
@@ -125,7 +141,7 @@
           <input id="port" type="number" min="1" max="65535" value="18000">
         </label>
 
-        <label>HF_TOKEN
+        <label><span id="hfTokenLabel">HF_TOKEN</span>
           <input id="hfToken" type="password" autocomplete="off" placeholder="leer lassen = unveraendert/ohne Token">
         </label>
 
@@ -195,6 +211,121 @@
       <div class="actions modal-actions">
         <button type="button" id="powerModalSaveBtn">Uebernehmen</button>
         <button type="button" id="powerModalCancelBtn" class="secondary">Abbrechen</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="psuPowerModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="psuPowerModalTitle">
+    <div class="modal-backdrop" data-close-modal="psu-power"></div>
+    <section class="modal-panel psu-power-modal-panel">
+      <div class="panel-title">
+        <h2 id="psuPowerModalTitle">PSU POWER</h2>
+        <button type="button" id="psuPowerModalCloseBtn" class="icon-button secondary" title="Schliessen">x</button>
+      </div>
+      <p id="psuPowerChartStatus" class="fan-status" role="status">Lade...</p>
+      <div class="psu-power-chart-wrap">
+        <canvas id="psuPowerChart" class="psu-power-chart" role="img" aria-label="PSU-Leistung der letzten 24 Stunden" aria-describedby="psuPowerChartTooltip"></canvas>
+        <div id="psuPowerChartTooltip" class="psu-power-chart-tooltip hidden" role="tooltip"></div>
+      </div>
+      <label>Nennleistung in Watt
+        <input id="psuRatedPowerInput" type="number" min="100" max="5000" step="1">
+      </label>
+      <div class="actions modal-actions">
+        <button type="button" id="psuPowerModalSaveBtn">Uebernehmen</button>
+        <button type="button" id="psuPowerModalCancelBtn" class="secondary">Schliessen</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="cpuTempModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cpuTempModalTitle">
+    <div class="modal-backdrop" data-close-modal="cpu-temp"></div>
+    <section class="modal-panel">
+      <div class="panel-title">
+        <h2 id="cpuTempModalTitle">CPU TEMP</h2>
+        <button type="button" id="cpuTempModalCloseBtn" class="icon-button secondary" title="Schliessen">x</button>
+      </div>
+      <label>Temperaturquelle
+        <select id="cpuTempSourceInput"></select>
+      </label>
+      <fieldset class="temp-unit-options">
+        <legend>Einheit</legend>
+        <label><input type="radio" name="cpuTempUnit" value="C" checked> &deg;C</label>
+        <label><input type="radio" name="cpuTempUnit" value="F"> &deg;F</label>
+      </fieldset>
+      <div class="actions modal-actions">
+        <button type="button" id="cpuTempModalSaveBtn">Uebernehmen</button>
+        <button type="button" id="cpuTempModalCancelBtn" class="secondary">Abbrechen</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="gpuTempModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="gpuTempModalTitle">
+    <div class="modal-backdrop" data-close-modal="gpu-temp"></div>
+    <section class="modal-panel">
+      <div class="panel-title">
+        <h2 id="gpuTempModalTitle">GPU TEMP</h2>
+        <button type="button" id="gpuTempModalCloseBtn" class="icon-button secondary" title="Schliessen">x</button>
+      </div>
+      <fieldset class="temp-unit-options">
+        <legend>GPU-Temperatur</legend>
+        <label><input type="radio" name="gpuTempUnit" value="C" checked> &deg;C</label>
+        <label><input type="radio" name="gpuTempUnit" value="F"> &deg;F</label>
+      </fieldset>
+      <div class="actions modal-actions">
+        <button type="button" id="gpuTempModalSaveBtn">Uebernehmen</button>
+        <button type="button" id="gpuTempModalCancelBtn" class="secondary">Abbrechen</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="fanModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="fanModalTitle">
+    <div class="modal-backdrop" data-close-modal="fan"></div>
+    <section class="modal-panel fan-modal-panel">
+      <div class="panel-title">
+        <h2 id="fanModalTitle">Mainboard-Luefter</h2>
+        <button type="button" id="fanModalCloseBtn" class="icon-button secondary" title="Schliessen">x</button>
+      </div>
+      <label class="fan-enable"><input id="fanControlEnabledInput" type="checkbox"> Mainboard-Luefter manuell regeln</label>
+      <p id="fanModalStatus" class="fan-status"></p>
+      <div id="fanGroupList"></div>
+      <button type="button" id="fanAddGroupBtn" class="secondary icon-button" title="Lueftergruppe hinzufuegen" aria-label="Lueftergruppe hinzufuegen">+</button>
+      <div class="actions modal-actions">
+        <button type="button" id="fanModalSaveBtn">Uebernehmen</button>
+        <button type="button" id="fanModalCancelBtn" class="secondary">Abbrechen</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="psuFanModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="psuFanModalTitle">
+    <div class="modal-backdrop" data-close-modal="psu-fan"></div>
+    <section class="modal-panel fan-modal-panel">
+      <div class="panel-title">
+        <h2 id="psuFanModalTitle">PSU-Luefter</h2>
+        <button type="button" id="psuFanModalCloseBtn" class="icon-button secondary" title="Schliessen">x</button>
+      </div>
+      <label class="fan-enable"><input id="psuFanEnabledInput" type="checkbox"> PSU-Luefter regeln</label>
+      <p id="psuFanStatus" class="fan-status"></p>
+      <label>Regelung
+        <select id="psuFanModeInput">
+          <option value="threshold">Schwellwert</option>
+          <option value="curve">Kurve</option>
+        </select>
+      </label>
+      <div id="psuThresholdFields" class="fan-thresholds">
+        <label>Unter C<input id="psuLowTempInput" type="number" min="20" max="64" step="1"></label>
+        <label>Fuer Sekunden<input id="psuLowSecondsInput" type="number" min="0" max="300" step="1"></label>
+        <label>Dann %<input id="psuLowPercentInput" type="number" min="0" max="100" step="1" title="0 = Hardware-Automatik; Software: 30-100%"></label>
+        <label>Ueber C<input id="psuHighTempInput" type="number" min="21" max="65" step="1"></label>
+        <label>Fuer Sekunden<input id="psuHighSecondsInput" type="number" min="0" max="300" step="1"></label>
+        <label>Dann %<input id="psuHighPercentInput" type="number" min="30" max="100" step="1"></label>
+      </div>
+      <div id="psuCurveFields" class="fan-curve hidden">
+        <div id="psuCurveList"></div>
+        <button type="button" id="psuAddPointBtn" class="secondary icon-button" title="Kurvenpunkt hinzufuegen" aria-label="Kurvenpunkt hinzufuegen">+</button>
+      </div>
+      <div class="actions modal-actions">
+        <button type="button" id="psuFanModalSaveBtn">Uebernehmen</button>
+        <button type="button" id="psuFanModalCancelBtn" class="secondary">Abbrechen</button>
       </div>
     </section>
   </div>
@@ -290,7 +421,7 @@
       <div class="settings-checks">
         <label class="disk-option">
           <input id="showThroughputInput" type="checkbox">
-          <span><strong>Avg prompt/generation anzeigen (unter Container Name)</strong></span>
+          <span><strong>Avg pro/gen, KV cache und hit rate anzeigen (unter Container Name)</strong></span>
         </label>
       </div>
       <h2 class="modal-subtitle">Benachrichtigungen</h2>

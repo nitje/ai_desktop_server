@@ -8,7 +8,9 @@ import shutil
 import smtplib
 import socket
 import ssl
+import stat
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -18,6 +20,9 @@ from email.message import EmailMessage
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from fan_control import FanController
+from psu_control import PSU_IO_LOCK, PsuFanController
+from psu_power_history import PsuPowerHistory
 
 
 APP_NAME = os.environ.get("APP_NAME", "ai_desktop_server")
@@ -28,13 +33,19 @@ STATIC_DIR = Path(os.environ.get("VLLM_WEBGUI_STATIC_DIR", str(BASE_DIR / "stati
 STARTUP_STATS_FILE = Path(os.environ.get("VLLM_WEBGUI_STARTUP_STATS", str(BASE_DIR / "startup_stats.json")))
 UI_SETTINGS_FILE = Path(os.environ.get("VLLM_WEBGUI_UI_SETTINGS", str(BASE_DIR / "ui_settings.json")))
 NVIDIA_POWER_FILE = Path(os.environ.get("VLLM_WEBGUI_NVIDIA_POWER", str(BASE_DIR / "nvidia_power.json")))
+FAN_CONTROL_FILE = Path(os.environ.get("VLLM_WEBGUI_FAN_CONTROL", str(BASE_DIR / "fan_settings.json")))
+PSU_FAN_CONFIG_FILE = Path(os.environ.get("VLLM_WEBGUI_PSU_FAN_CONFIG", str(BASE_DIR / "psu_fan_settings.json")))
+PSU_FAN_MARKER_FILE = Path(os.environ.get("VLLM_WEBGUI_PSU_FAN_MARKER", str(BASE_DIR / "psu_fan_active.json")))
+PSU_POWER_HISTORY_FILE = Path(os.environ.get("VLLM_WEBGUI_PSU_POWER_HISTORY", str(BASE_DIR / "psu_power_history.json")))
+THERMAL_CLASS_DIR = Path("/sys/class/thermal")
+PSU_HWMON_ROOT = Path("/sys/class/hwmon")
 HOST = os.environ.get("VLLM_WEBGUI_HOST", "0.0.0.0")
 PORT = int(os.environ.get("VLLM_WEBGUI_PORT", "18000"))
 START_NOTIFICATION_API_TIMEOUT = int(os.environ.get("VLLM_WEBGUI_START_NOTIFY_TIMEOUT", "1800"))
 
 DEFAULT_IMAGE = "vllm/vllm-openai:latest"
 DEFAULT_MODEL = "Qwen/Qwen3-0.6B"
-RUNNER_VERSION = "2026-07-25-external-containers"
+RUNNER_VERSION = "2026-12-04-hwmon-psu-filter"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}$")
 PERCENT_RE = re.compile(r"(?<!\d)(100|[0-9]{1,2})(?:\.\d+)?%")
 SIZE_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGT]?i?B)", re.IGNORECASE)
@@ -44,6 +55,8 @@ THROUGHPUT_RE = re.compile(
     r"Avg generation throughput:\s*([0-9]+(?:\.[0-9]+)?)\s*tokens/s",
     re.IGNORECASE,
 )
+KV_CACHE_RE = re.compile(r"GPU KV cache usage:\s*([0-9]+(?:\.[0-9]+)?)%", re.IGNORECASE)
+PREFIX_HIT_RE = re.compile(r"Prefix cache hit rate:\s*([0-9]+(?:\.[0-9]+)?)%", re.IGNORECASE)
 
 jobs = {}
 jobs_lock = threading.Lock()
@@ -82,6 +95,8 @@ DEFAULT_UI_SETTINGS = {
         "vramSizeUnit": "GB",
         "diskSizeUnit": "GB",
         "systemTempUnit": "C",
+        "cpuTempUnit": "C",
+        "cpuTempSource": "auto",
         "showThroughput": True,
     },
     "notifications": {
@@ -134,6 +149,30 @@ def docker_daemon_ready():
 
 def nvidia_smi_ok():
     return shutil.which("nvidia-smi") is not None and run(["nvidia-smi"]).returncode == 0
+
+
+def nvidia_versions():
+    info = {
+        "nvidia_smi_version": "",
+        "driver_version": "",
+        "cuda_version": "",
+    }
+    if shutil.which("nvidia-smi") is None:
+        return info
+    proc = run(["nvidia-smi"], timeout=5)
+    if proc.returncode != 0:
+        return info
+    text = proc.stdout
+    smi = re.search(r"NVIDIA-SMI\s+([^\s|]+)", text)
+    driver = re.search(r"Driver Version:\s*([^\s|]+)", text)
+    cuda = re.search(r"CUDA Version:\s*([^\s|]+)", text)
+    if smi:
+        info["nvidia_smi_version"] = smi.group(1)
+    if driver:
+        info["driver_version"] = driver.group(1)
+    if cuda:
+        info["cuda_version"] = cuda.group(1)
+    return info
 
 
 def parse_watts(value):
@@ -321,6 +360,8 @@ def normalize_ui_settings(data):
     vram_size_unit = view.get("vramSizeUnit", old_system_size_unit)
     disk_size_unit = view.get("diskSizeUnit", old_system_size_unit)
     system_temp_unit = view.get("systemTempUnit")
+    cpu_temp_unit = view.get("cpuTempUnit")
+    cpu_temp_source = view.get("cpuTempSource")
     return {
         "theme": data.get("theme") if data.get("theme") in ("dark", "day") else DEFAULT_UI_SETTINGS["theme"],
         "design": data.get("design") if data.get("design") in ("default", "neonsys-cyberpunk", "aurora-mesh-gradient", "aura-glassmorphism") else DEFAULT_UI_SETTINGS["design"],
@@ -345,6 +386,8 @@ def normalize_ui_settings(data):
             "vramSizeUnit": vram_size_unit if vram_size_unit in size_units else DEFAULT_UI_SETTINGS["view"]["vramSizeUnit"],
             "diskSizeUnit": disk_size_unit if disk_size_unit in size_units else DEFAULT_UI_SETTINGS["view"]["diskSizeUnit"],
             "systemTempUnit": system_temp_unit if system_temp_unit in temp_units else DEFAULT_UI_SETTINGS["view"]["systemTempUnit"],
+            "cpuTempUnit": cpu_temp_unit if cpu_temp_unit in temp_units else DEFAULT_UI_SETTINGS["view"]["cpuTempUnit"],
+            "cpuTempSource": cpu_temp_source if isinstance(cpu_temp_source, str) and (cpu_temp_source == "auto" or re.fullmatch(r"thermal_zone\d+", cpu_temp_source)) else DEFAULT_UI_SETTINGS["view"]["cpuTempSource"],
             "showThroughput": view.get("showThroughput", DEFAULT_UI_SETTINGS["view"]["showThroughput"]) is not False,
         },
         "notifications": normalize_notifications(data.get("notifications")),
@@ -901,7 +944,7 @@ def is_hf_repo_id(value):
 def hf_repo_refs(item):
     refs = set()
     candidates = []
-    if item.get("model_format") == "hf":
+    if item.get("model_format") in ("hf", "hf_mirror"):
         candidates.append(item.get("model", ""))
     if item.get("model_format") == "gguf":
         candidates.extend([
@@ -915,8 +958,16 @@ def hf_repo_refs(item):
     return refs
 
 
+def model_cache_dir(item):
+    root = HF_CACHE_BASE / item["name"]
+    if item.get("model_format") == "hf_mirror":
+        source = hashlib.sha256(item["mirror_endpoint"].encode("utf-8")).hexdigest()
+        return root / "mirrors" / source
+    return root
+
+
 def cleanup_stale_hf_cache(item):
-    cache_dir = HF_CACHE_BASE / item["name"]
+    cache_dir = model_cache_dir(item)
     if not cache_dir.exists() or not cache_dir.is_dir():
         return []
 
@@ -983,7 +1034,24 @@ def default_image(profile, machine=None):
     return DEFAULT_IMAGE
 
 
-def validate_container(data, old_name=None):
+def normalize_mirror_endpoint(value):
+    value = value.strip()
+    error = "Bitte die HTTPS-Adresse des Mirrors angeben, z. B. nas.example.lan:49003."
+    try:
+        parsed = urllib.parse.urlsplit(value if "://" in value else "https://" + value)
+        hostname, port = parsed.hostname, parsed.port
+    except ValueError as exc:
+        raise ValueError(error) from exc
+    if (parsed.scheme != "https" or not hostname or any(char.isspace() or ord(char) < 32 for char in value)
+            or any(char in value for char in "\\?#") or parsed.path not in ("", "/") or port == 0
+            or not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?", parsed.netloc)):
+        raise ValueError(error)
+    if ":" in hostname:
+        hostname = f"[{hostname}]"
+    return f"https://{hostname}:{port}" if port and port != 443 else f"https://{hostname}"
+
+
+def validate_container(data, old_name=None, old_item=None):
     item = {
         "name": str(data.get("name", "")).strip(),
         "profile": str(data.get("profile", "nvidia")).strip() or "nvidia",
@@ -1006,8 +1074,19 @@ def validate_container(data, old_name=None):
         raise ValueError("Container-Name: 2-64 Zeichen, erlaubt A-Z a-z 0-9 _ . -")
     if item["profile"] not in ("nvidia", "rocm", "xpu", "cpu"):
         raise ValueError("Unbekanntes Profil")
-    if item["model_format"] not in ("hf", "gguf"):
+    if item["model_format"] not in ("hf", "hf_mirror", "gguf"):
         raise ValueError("Unbekanntes Modellformat")
+    if item["model_format"] == "hf_mirror":
+        item["mirror_endpoint"] = normalize_mirror_endpoint(str(data.get("mirror_endpoint") or ""))
+        ca_path = str(data.get("mirror_ca_path") or "").strip()
+        if ca_path and (not ca_path.startswith("/") or re.search(r'[,\x00-\x1f"]', ca_path)):
+            raise ValueError("Bitte einen absoluten Linux-Pfad zur CA-Datei auf dem Docker-Host angeben.")
+        item["mirror_ca_path"] = ca_path
+    # A saved token follows its original Hub. Re-enter it when changing origins.
+    if not item["hf_token"] and old_item and item.get("mirror_endpoint") == old_item.get("mirror_endpoint"):
+        item["hf_token"] = old_item.get("hf_token", "")
+    if item["model_format"] == "hf_mirror" and not re.fullmatch(r"hfm_[a-zA-Z0-9_-]+", item["hf_token"]):
+        raise ValueError("Bitte einen Mirror-Token aus „Mein Konto“ (hfm_…) für diese Adresse eingeben.")
     if item["model_format"] == "gguf":
         if not item["gguf_url"] and not (item["gguf_repo"] and item["gguf_file"]) and not item["gguf_file"].startswith("/"):
             raise ValueError("GGUF braucht entweder Repo + konkrete .gguf Datei, eine GGUF-URL oder einen lokalen .gguf Pfad.")
@@ -1184,6 +1263,8 @@ def config_hash(item):
         "docker_extra_args",
         "autostart",
     ]
+    if item.get("model_format") == "hf_mirror":
+        keys += ["mirror_endpoint", "mirror_ca_path"]
     payload = json.dumps({"runner_version": RUNNER_VERSION, **{k: item.get(k) for k in keys}}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -1203,12 +1284,29 @@ def human_size(num):
     return f"{value:.1f} TB"
 
 
-def path_size_bytes(path):
+def path_size_bytes(path, seen_files=None, allowed_root=None):
     path = Path(path)
     if not path.exists():
         return 0
+    seen_files = seen_files if seen_files is not None else set()
+    if allowed_root is not None:
+        root = Path(allowed_root).resolve()
+        resolved_path = path.resolve()
+        if resolved_path != root and root not in resolved_path.parents:
+            return 0
+
+    def file_size(file_stat):
+        key = (file_stat.st_dev, file_stat.st_ino)
+        if not stat.S_ISREG(file_stat.st_mode) or key in seen_files:
+            return 0
+        seen_files.add(key)
+        return file_stat.st_size
+
     if path.is_file():
-        return path.stat().st_size
+        try:
+            return file_size(path.stat())
+        except OSError:
+            return 0
     total = 0
     stack = [path]
     while stack:
@@ -1218,11 +1316,14 @@ def path_size_bytes(path):
                 for entry in entries:
                     try:
                         if entry.is_symlink():
-                            continue
-                        if entry.is_dir(follow_symlinks=False):
+                            target = Path(entry.path).resolve(strict=True)
+                            if allowed_root is not None and target != root and root not in target.parents:
+                                continue
+                            total += file_size(target.stat())
+                        elif entry.is_dir(follow_symlinks=False):
                             stack.append(Path(entry.path))
                         elif entry.is_file(follow_symlinks=False):
-                            total += entry.stat(follow_symlinks=False).st_size
+                            total += file_size(entry.stat(follow_symlinks=False))
                     except OSError:
                         continue
         except OSError:
@@ -1231,7 +1332,7 @@ def path_size_bytes(path):
 
 
 def model_cache_paths(item):
-    cache_dir = HF_CACHE_BASE / item["name"]
+    cache_dir = model_cache_dir(item)
     if item.get("model_format") == "gguf":
         gguf_file = item.get("gguf_file", "").strip()
         gguf_url = item.get("gguf_url", "").strip()
@@ -1259,16 +1360,10 @@ def model_cache_paths(item):
 
 def model_size_for(item):
     total = 0
-    seen = set()
+    seen_files = set()
     for path in model_cache_paths(item):
-        try:
-            resolved = path.resolve()
-        except OSError:
-            resolved = path
-        if resolved in seen:
-            continue
-        seen.add(resolved)
-        total += path_size_bytes(path)
+        allowed_root = None if item.get("model_format") == "gguf" and item.get("gguf_file", "").startswith("/") else HF_CACHE_BASE / item["name"]
+        total += path_size_bytes(path, seen_files, allowed_root)
     return total
 
 
@@ -1502,7 +1597,7 @@ print("GGUF plugin patch:", "applied" if source != before else "already-present-
 
 
 def build_run_args(item, model_arg=None, extra_mounts=None):
-    cache_dir = HF_CACHE_BASE / item["name"]
+    cache_dir = model_cache_dir(item)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if item.get("model_format") == "gguf":
         write_gguf_patch_script(cache_dir)
@@ -1516,10 +1611,11 @@ def build_run_args(item, model_arg=None, extra_mounts=None):
         "-p", f"0.0.0.0:{item['port']}:8000",
         "--ipc=host",
         "-v", f"{cache_dir}:/root/.cache/huggingface",
-        "--env", f"HF_TOKEN={item.get('hf_token', '')}",
         "--label", "ai.vllm.webgui=1",
         "--label", f"ai.vllm.webgui.config={config_hash(item)}",
     ]
+    if item.get("model_format") != "hf_mirror":
+        args += ["--env", "HF_TOKEN"]
     for mount in extra_mounts:
         args += ["-v", mount]
     if item.get("model_format") == "gguf":
@@ -1537,6 +1633,16 @@ def build_run_args(item, model_arg=None, extra_mounts=None):
         args += ["--security-opt", "seccomp=unconfined", "--cap-add", "SYS_NICE", "--shm-size=4g", "--env", "VLLM_CPU_KVCACHE_SPACE=4"]
     if item.get("docker_extra_args"):
         args += shlex.split(item["docker_extra_args"])
+    if item.get("model_format") == "hf_mirror":
+        args += ["--env", "HF_TOKEN", "--env", f"HF_ENDPOINT={item['mirror_endpoint']}"]
+        ca_path = item.get("mirror_ca_path")
+        if ca_path:
+            mounted_ca = "/etc/ssl/certs/huggingface-mirror-ca.pem"
+            args += [
+                "--mount", f"type=bind,source={ca_path},target={mounted_ca},readonly",
+                "--env", f"SSL_CERT_FILE={mounted_ca}",
+                "--env", f"REQUESTS_CA_BUNDLE={mounted_ca}",
+            ]
     args.append(item["image"])
     if item.get("model_format") == "gguf":
         install_and_serve = (
@@ -1608,9 +1714,9 @@ def run_job(job_id, target, args):
         set_job(job_id, status="error", error=str(exc), finished=time.time())
 
 
-def stream_command(job_id, cmd):
+def stream_command(job_id, cmd, *, env=None):
     append_job(job_id, "$ " + " ".join(shlex.quote(x) for x in cmd))
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     assert proc.stdout is not None
     for line in proc.stdout:
         append_job(job_id, line)
@@ -1688,7 +1794,8 @@ def job_start_container(job_id, name):
         stream_command(job_id, ["docker", "rm", "-f", name])
     stream_command(job_id, ["docker", "pull", item["image"]])
     model_arg, extra_mounts = prepare_model(job_id, item)
-    stream_command(job_id, build_run_args(item, model_arg, extra_mounts))
+    stream_command(job_id, build_run_args(item, model_arg, extra_mounts),
+                   env={**os.environ, "HF_TOKEN": item.get("hf_token", "")})
     append_job(job_id, f"OpenAI Base URL: {api_base_url(item)}")
     notify_container_start_when_ready(job_id, name, item)
 
@@ -1729,7 +1836,7 @@ def job_clear_model_cache(job_id, name):
         append_job(job_id, "Container laeuft. Stoppe Container, damit Modell/VRAM freigegeben wird.")
         mark_expected_stop(name)
         stream_command(job_id, ["docker", "stop", name])
-    cache_dir = HF_CACHE_BASE / name
+    cache_dir = model_cache_dir(item)
     if not cache_dir.exists():
         append_job(job_id, f"Kein Cache vorhanden: {cache_dir}")
         return
@@ -1826,9 +1933,43 @@ def memory_status():
     return {"percent": percent, "used": used, "total": total}
 
 
+def cpu_temperature_status(source="auto"):
+    zones = []
+    for zone in sorted(THERMAL_CLASS_DIR.glob("thermal_zone[0-9]*"), key=lambda path: int(path.name[12:]) if path.name[12:].isdigit() else -1):
+        if not re.fullmatch(r"thermal_zone\d+", zone.name):
+            continue
+        try:
+            sensor_type = (zone / "type").read_text(encoding="utf-8").strip()
+            temperature = int((zone / "temp").read_text(encoding="utf-8").strip()) / 1000
+        except (OSError, ValueError):
+            continue
+        if not -40 <= temperature <= 200:
+            continue
+        zones.append({"id": zone.name, "type": sensor_type or zone.name, "temp": round(temperature, 1)})
+
+    selected = None
+    if source == "auto":
+        for pattern in (r"x86_pkg_temp|coretemp|k10temp|cpu[_-]?thermal|soc[_-]?thermal", r"acpitz"):
+            selected = next((zone for zone in zones if re.search(pattern, zone["type"], re.IGNORECASE)), None)
+            if selected:
+                break
+    else:
+        selected = next((zone for zone in zones if zone["id"] == source), None)
+    return {
+        "available": selected is not None,
+        "source": selected["id"] if selected else None,
+        "temp": selected["temp"] if selected else None,
+        "zones": zones,
+    }
+
+
 def gpu_status():
     missing = {
         "available": False,
+        "name": "",
+        "nvidia_smi_version": "",
+        "driver_version": "",
+        "cuda_version": "",
         "gpu_percent": 0,
         "vram_percent": 0,
         "vram_used": 0,
@@ -1845,21 +1986,25 @@ def gpu_status():
     }
     if shutil.which("nvidia-smi") is None:
         return missing
-    query = "utilization.gpu,memory.used,memory.total,temperature.gpu"
+    query = "name,utilization.gpu,memory.used,memory.total,temperature.gpu"
     proc = run(["nvidia-smi", f"--query-gpu={query}", "--format=csv,noheader,nounits"], timeout=4)
     if proc.returncode != 0 or not proc.stdout.strip():
         return missing
     try:
         values = [part.strip() for part in proc.stdout.splitlines()[0].split(",")]
-        gpu = float(values[0])
-        used = int(float(values[1])) * 1024 * 1024
-        total = int(float(values[2])) * 1024 * 1024
-        temp = int(float(values[3]))
+        name = values[0]
+        gpu = float(values[1])
+        used = int(float(values[2])) * 1024 * 1024
+        total = int(float(values[3])) * 1024 * 1024
+        temp = int(float(values[4]))
     except Exception:
         return missing
     power = gpu_power_status()
+    versions = nvidia_versions()
     return {
         "available": True,
+        "name": name,
+        **versions,
         "gpu_percent": round(max(0, min(100, gpu)), 1),
         "vram_percent": round(used / total * 100, 1) if total else 0,
         "vram_used": used,
@@ -2021,14 +2166,86 @@ def disk_status():
     return disks
 
 
+def psu_status():
+    with PSU_IO_LOCK:
+        return _psu_status_unlocked()
+
+
+def _psu_status_unlocked():
+    if not shutil.which("liquidctl"):
+        return None
+    for chip in sorted(PSU_HWMON_ROOT.glob("hwmon*")):
+        try:
+            if (chip / "name").read_text(encoding="ascii").strip() != "corsairpsu":
+                continue
+        except OSError:
+            continue
+
+        def read_sensor(name, minimum, maximum):
+            try:
+                value = int((chip / name).read_text(encoding="ascii").strip())
+                return value if minimum <= value <= maximum else None
+            except (OSError, ValueError):
+                return None
+
+        case_temp = read_sensor("temp2_input", -40000, 150000)
+        vrm_temp = read_sensor("temp1_input", -40000, 150000)
+        fan_rpm = read_sensor("fan1_input", 0, 10000)
+        pwm = read_sensor("pwm1", 0, 255)
+        power_uw = read_sensor("power1_input", 0, 10000000000)
+        rated_power_uw = read_sensor("power1_rated_max", 100000000, 10000000000)
+        return {
+            "available": True,
+            "case_temp": round(case_temp / 1000, 1) if case_temp is not None else None,
+            "vrm_temp": round(vrm_temp / 1000, 1) if vrm_temp is not None else None,
+            "fan_rpm": fan_rpm,
+            "pwm_percent": round(pwm / 255 * 100) if pwm is not None else None,
+            "power_w": round(power_uw / 1000000, 1) if power_uw is not None else None,
+            "rated_power_w": round(rated_power_uw / 1000000, 1) if rated_power_uw is not None else None,
+        }
+    return None
+
+
 def system_metrics():
     gpu = gpu_status()
+    cpu_temp_source = load_ui_settings()["view"]["cpuTempSource"]
+    psu = psu_status()
+    if psu:
+        psu["rated_power_w"] = psu_power_history.effective_rating(psu.get("rated_power_w"))
     return {
         "cpu": {"percent": cpu_percent()},
         "ram": memory_status(),
+        "cpu_temp": cpu_temperature_status(cpu_temp_source),
         "gpu": gpu,
         "disks": disk_status(),
+        "psu": psu,
+        "psu_control": psu_fan_controller.status(),
     }
+
+
+def read_fan_temperature(sensor):
+    cpu = None
+    gpu = None
+    if sensor in ("cpu", "max"):
+        source = load_ui_settings()["view"]["cpuTempSource"]
+        cpu = cpu_temperature_status(source)["temp"]
+    if sensor in ("gpu", "max") and shutil.which("nvidia-smi"):
+        proc = run(["nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"], timeout=4)
+        if proc.returncode == 0:
+            try:
+                gpu = float(proc.stdout.splitlines()[0].strip())
+            except (IndexError, ValueError):
+                pass
+    if sensor == "cpu":
+        return cpu
+    if sensor == "gpu":
+        return gpu
+    return max(cpu, gpu) if cpu is not None and gpu is not None else None
+
+
+fan_controller = FanController(FAN_CONTROL_FILE, read_fan_temperature)
+psu_fan_controller = PsuFanController(PSU_FAN_CONFIG_FILE, PSU_FAN_MARKER_FILE, psu_status)
+psu_power_history = PsuPowerHistory(PSU_POWER_HISTORY_FILE, psu_status)
 
 
 def size_to_bytes(value, unit):
@@ -2182,18 +2399,32 @@ def latest_throughput_for(name, status):
     if status != "running":
         return {}
     logs = tail_logs(name, lines=120)
-    matches = list(THROUGHPUT_RE.finditer(logs))
-    if not matches:
-        return {}
-    match = matches[-1]
-    prompt = match.group(1)
-    generation = match.group(2)
-    return {
-        "prompt": prompt,
-        "generation": generation,
-        "label": f"{prompt} / {generation}",
-        "title": "Avg prompt throughput / Avg generation throughput",
-    }
+    for line in reversed(logs.splitlines()):
+        match = THROUGHPUT_RE.search(line)
+        if not match:
+            continue
+        prompt, generation = match.groups()
+        kv_match = KV_CACHE_RE.search(line)
+        hit_match = PREFIX_HIT_RE.search(line)
+        kv_cache = kv_match.group(1) if kv_match else None
+        hit_rate = hit_match.group(1) if hit_match else None
+        parts = [f"Avg pro {prompt}", f"Avg gen {generation}"]
+        title = [f"Avg prompt throughput: {prompt} tokens/s", f"Avg generation throughput: {generation} tokens/s"]
+        if kv_cache is not None:
+            parts.append(f"KV cache: {kv_cache}%")
+            title.append(f"GPU KV cache usage: {kv_cache}%")
+        if hit_rate is not None:
+            parts.append(f"hit rate: {hit_rate}%")
+            title.append(f"Prefix cache hit rate: {hit_rate}%")
+        return {
+            "prompt": prompt,
+            "generation": generation,
+            "kv_cache": kv_cache,
+            "hit_rate": hit_rate,
+            "label": " | ".join(parts),
+            "title": " | ".join(title),
+        }
+    return {}
 
 
 def docker_status_for(item):
@@ -2521,6 +2752,16 @@ class Handler(SimpleHTTPRequestHandler):
         if parsed.path == "/api/ui-settings":
             self.send_json({"settings": load_ui_settings()})
             return
+        if parsed.path == "/api/fans":
+            self.send_json(fan_controller.status())
+            return
+        if parsed.path == "/api/psu-fan":
+            self.send_json(psu_fan_controller.status())
+            return
+        if parsed.path == "/api/psu-power-history":
+            psu = psu_status()
+            self.send_json(psu_power_history.status(psu.get("rated_power_w") if psu else None))
+            return
         if parsed.path == "/api/jobs":
             self.send_json(jobs_status())
             return
@@ -2543,9 +2784,7 @@ class Handler(SimpleHTTPRequestHandler):
                 data = self.read_json()
                 old_name = data.get("old_name") or data.get("name")
                 old_item = find_config(old_name) if old_name else None
-                item = validate_container(data, old_name=old_name)
-                if not item.get("hf_token") and old_item and old_item.get("hf_token"):
-                    item["hf_token"] = old_item["hf_token"]
+                item = validate_container(data, old_name=old_name, old_item=old_item)
                 if "notify" not in data and old_item:
                     item["notify"] = bool(old_item.get("notify"))
                 rename_cache_dir(old_name, item["name"])
@@ -2588,6 +2827,16 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/ui-settings":
                 settings = save_ui_settings(self.read_json())
                 self.send_json({"ok": True, "settings": settings})
+                return
+            if parsed.path == "/api/fans":
+                self.send_json({"ok": True, **fan_controller.save(self.read_json())})
+                return
+            if parsed.path == "/api/psu-fan":
+                self.send_json({"ok": True, **psu_fan_controller.save(self.read_json())})
+                return
+            if parsed.path == "/api/psu-power-history":
+                rating = psu_power_history.set_rating(self.read_json().get("rated_power_w"))
+                self.send_json({"ok": True, "rated_power_w": rating})
                 return
             if parsed.path.startswith("/api/containers/"):
                 parts = parsed.path.strip("/").split("/")
@@ -2644,6 +2893,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--reset-fans":
+        try:
+            fan_controller.restore()
+        finally:
+            psu_fan_controller.restore()
+        return
     BASE_DIR.mkdir(parents=True, exist_ok=True)
     HF_CACHE_BASE.mkdir(parents=True, exist_ok=True)
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -2651,8 +2906,20 @@ def main():
     start_autostart_reconciler()
     start_runtime_monitor()
     start_nvidia_power_reconciler()
+    fan_controller.start()
+    psu_fan_controller.start()
+    psu_power_history.start()
     print(f"vLLM WebGUI listening on http://{HOST}:{PORT}/", flush=True)
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        try:
+            psu_power_history.stop()
+        finally:
+            try:
+                psu_fan_controller.stop()
+            finally:
+                fan_controller.stop()
 
 
 if __name__ == "__main__":

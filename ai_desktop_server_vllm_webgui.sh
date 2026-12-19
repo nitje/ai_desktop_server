@@ -16,6 +16,7 @@ WEBGUI_HF_CACHE_DIR="${WEBGUI_HF_CACHE_DIR:-${WEBGUI_BASE_DIR}/huggingface-cache
 WEBGUI_SERVICE="${WEBGUI_SERVICE:-/etc/systemd/system/vllm-webgui.service}"
 WEBGUI_PORT="${VLLM_WEBGUI_PORT:-17000}"
 WEBGUI_HOST="${VLLM_WEBGUI_HOST:-0.0.0.0}"
+BOARD_HWMON_MODULE_FILE="/etc/modules-load.d/vllm-webgui-nct6775.conf"
 
 if [[ "${EUID}" -eq 0 ]]; then
   SUDO=""
@@ -78,6 +79,24 @@ command_ok() {
   command -v "$1" >/dev/null 2>&1
 }
 
+disable_cdrom_apt_sources() {
+  local file backup
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [[ -f "${file}" ]] || continue
+    if grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:' "${file}"; then
+      backup="${file}.ai-desktop-server.bak.$(date +%Y%m%d%H%M%S).$$"
+      echo "Deaktiviere veraltete CD/DVD-APT-Quelle in ${file} (Backup: ${backup})."
+      run_root cp -a -- "${file}" "${backup}"
+      run_root sed -i -E '/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:/ s/^/# /' "${file}"
+    fi
+  done
+}
+
+apt_run() {
+  disable_cdrom_apt_sources
+  run_root env DEBIAN_FRONTEND=noninteractive apt-get "$@"
+}
+
 nvidia_smi_ok() {
   command_ok nvidia-smi && nvidia-smi >/dev/null 2>&1
 }
@@ -102,6 +121,135 @@ webgui_installed() {
   [[ -f "${WEBGUI_BASE_DIR}/server.py" && -f "${WEBGUI_SERVICE}" ]]
 }
 
+supported_board_hwmon() {
+  [[ -r /sys/class/dmi/id/board_name ]] &&
+    [[ "$(< /sys/class/dmi/id/board_name)" == "ROG STRIX Z590-E GAMING WIFI" ]]
+}
+
+nct6798_fans_available() {
+  local chip
+  for chip in /sys/class/hwmon/hwmon*; do
+    if [[ -r "${chip}/name" && "$(< "${chip}/name")" == "nct6798" && -e "${chip}/pwm1_enable" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+corsair_psu_present() {
+  local chip
+  for chip in /sys/class/hwmon/hwmon*; do
+    if [[ -r "${chip}/name" && "$(< "${chip}/name")" == "corsairpsu" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+liquidctl_installed() {
+  dpkg-query -W -f='${Status}' liquidctl 2>/dev/null | grep -q 'install ok installed'
+}
+
+psu_control_in_use() {
+  if [[ -f "${WEBGUI_BASE_DIR}/psu_fan_active.json" ]]; then
+    return 0
+  fi
+  if [[ ! -f "${WEBGUI_BASE_DIR}/psu_fan_settings.json" ]]; then
+    return 1
+  fi
+  if ! command_ok python3; then
+    return 0
+  fi
+  python3 - "${WEBGUI_BASE_DIR}/psu_fan_settings.json" <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        active = json.load(handle).get("enabled") is True
+except (OSError, ValueError, AttributeError):
+    active = True
+sys.exit(0 if active else 1)
+PY
+}
+
+configure_corsair_psu() {
+  if ! corsair_psu_present; then
+    echo "Kein Corsair-Netzteil erkannt; liquidctl-Abfrage uebersprungen."
+    return 0
+  fi
+
+  section "Corsair-Netzteil (liquidctl)"
+  local choice
+  if liquidctl_installed; then
+    echo "Status: liquidctl installiert"
+    echo "Optionen: [r] reparieren/aktualisieren, [u] deinstallieren, [s] ueberspringen"
+    while true; do
+      read -r -p "Auswahl fuer Corsair-Netzteil [s]: " choice
+      case "${choice,,}" in
+        r|repair|reparieren)
+          if psu_control_in_use; then
+            echo "PSU-Regelung zuerst im WebGUI-Modal deaktivieren; liquidctl bleibt unveraendert."
+            return 0
+          fi
+          apt_run install --reinstall -y liquidctl
+          return 0 ;;
+        u|uninstall|deinstallieren)
+          if psu_control_in_use; then
+            echo "PSU-Regelung zuerst im WebGUI-Modal deaktivieren; liquidctl bleibt installiert."
+            return 0
+          fi
+          apt_run remove -y liquidctl
+          return 0 ;;
+        ""|s|skip) return 0 ;;
+        *) echo "Bitte r, u oder s eingeben." ;;
+      esac
+    done
+  else
+    echo "Status: liquidctl fehlt"
+    echo "Optionen: [i] installieren, [s] ueberspringen"
+    while true; do
+      read -r -p "Auswahl fuer Corsair-Netzteil [s]: " choice
+      case "${choice,,}" in
+        i|install|installieren)
+          apt_run install -y liquidctl
+          return 0 ;;
+        ""|s|skip) return 0 ;;
+        *) echo "Bitte i oder s eingeben." ;;
+      esac
+    done
+  fi
+}
+
+configure_board_hwmon() {
+  if ! supported_board_hwmon; then
+    return 0
+  fi
+
+  section "Mainboard-Luefter (nct6775)"
+  if ! ask_yes_no "nct6775 fuer dieses ASUS-Board laden und beim Systemstart aktivieren?" "y"; then
+    echo "nct6775-Konfiguration bleibt unveraendert."
+    return 0
+  fi
+  if [[ ! -x /usr/sbin/modprobe ]]; then
+    echo "/usr/sbin/modprobe fehlt (Debian-Paket kmod). Kein Systemstart-Eintrag angelegt."
+    return 0
+  fi
+  if ! run_root /usr/sbin/modprobe nct6775; then
+    echo "nct6775 konnte nicht geladen werden. Kein Systemstart-Eintrag angelegt."
+    echo "Kernel-Meldungen: journalctl -k -n 80 --no-pager"
+    return 0
+  fi
+  if ! nct6798_fans_available; then
+    echo "nct6775 ist geladen, aber nct6798-PWM-Kanaele fehlen. Kein Systemstart-Eintrag angelegt."
+    return 0
+  fi
+
+  run_root install -d -m 0755 /etc/modules-load.d
+  printf 'nct6775\n' | run_root tee "${BOARD_HWMON_MODULE_FILE}" >/dev/null
+  echo "Mainboard-Luefter erkannt; nct6775 wird beim Systemstart geladen."
+}
+
 scan_status() {
   section "vLLM WebGUI Status"
   printf "%-26s %s\n" "Python3" "$(command_ok python3 && echo installiert || echo fehlt)"
@@ -111,6 +259,14 @@ scan_status() {
   printf "%-26s %s\n" "Docker NVIDIA Runtime" "$(docker_nvidia_runtime_ok && echo aktiv || echo fehlt)"
   printf "%-26s %s\n" "WebGUI Dateien" "$([[ -f "${WEBGUI_BASE_DIR}/server.py" ]] && echo vorhanden || echo fehlt)"
   printf "%-26s %s\n" "WebGUI Service" "$(service_exists "${WEBGUI_SERVICE}" && systemctl is-enabled vllm-webgui.service 2>/dev/null || echo fehlt)"
+  if supported_board_hwmon; then
+    printf "%-26s %s\n" "Mainboard-Luefter" "$(nct6798_fans_available && echo nct6798-erkannt || echo fehlt)"
+    printf "%-26s %s\n" "nct6775 Autostart" "$([[ -f "${BOARD_HWMON_MODULE_FILE}" ]] && echo eingerichtet || echo fehlt)"
+  fi
+  if corsair_psu_present; then
+    printf "%-26s %s\n" "Corsair-Netzteil" "erkannt"
+    printf "%-26s %s\n" "liquidctl" "$(liquidctl_installed && echo installiert || echo fehlt)"
+  fi
   echo
   echo "Quelle:       ${WEBGUI_SOURCE_DIR}"
   echo "Ziel:         ${WEBGUI_BASE_DIR}"
@@ -150,7 +306,7 @@ choose_action() {
 ensure_dependencies() {
   if ! command_ok python3; then
     echo "python3 fehlt. Installiere python3."
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y python3
+    apt_run install -y python3
   fi
   if ! command_ok docker; then
     echo "Docker fehlt. Bitte zuerst Docker mit ai_desktop_server.sh installieren."
@@ -168,7 +324,7 @@ configure_nvidia_container_toolkit() {
 
   if ! nvidia_container_toolkit_ok; then
     echo "Installiere NVIDIA Container Toolkit Repository und Paket."
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y ca-certificates curl gnupg2
+    apt_run install -y ca-certificates curl gnupg2
 
     local key_tmp list_tmp signed_list_tmp
     key_tmp="$(mktemp)"
@@ -184,8 +340,8 @@ configure_nvidia_container_toolkit() {
     run_root install -m 0644 "${signed_list_tmp}" /etc/apt/sources.list.d/nvidia-container-toolkit.list
 
     rm -f "${key_tmp}" "${list_tmp}" "${signed_list_tmp}"
-    run_root apt-get update
-    run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y nvidia-container-toolkit
+    apt_run update
+    apt_run install -y nvidia-container-toolkit
   else
     echo "NVIDIA Container Toolkit ist installiert."
   fi
@@ -217,6 +373,9 @@ install_webgui_files() {
 
   run_root install -d -m 0755 "${WEBGUI_BASE_DIR}" "${WEBGUI_STATIC_DIR}" "${WEBGUI_HF_CACHE_DIR}"
   run_root install -m 0755 "${WEBGUI_SOURCE_DIR}/server.py" "${WEBGUI_BASE_DIR}/server.py"
+  run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/fan_control.py" "${WEBGUI_BASE_DIR}/fan_control.py"
+  run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/psu_control.py" "${WEBGUI_BASE_DIR}/psu_control.py"
+  run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/psu_power_history.py" "${WEBGUI_BASE_DIR}/psu_power_history.py"
   run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/index.html" "${WEBGUI_STATIC_DIR}/index.html"
   run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/style.css" "${WEBGUI_STATIC_DIR}/style.css"
   run_root install -m 0644 "${WEBGUI_SOURCE_DIR}/app.js" "${WEBGUI_STATIC_DIR}/app.js"
@@ -248,6 +407,7 @@ Environment="VLLM_WEBGUI_HF_CACHE_DIR=${WEBGUI_HF_CACHE_DIR}"
 Environment="VLLM_WEBGUI_HOST=${WEBGUI_HOST}"
 Environment="VLLM_WEBGUI_PORT=${WEBGUI_PORT}"
 ExecStart=/usr/bin/python3 ${WEBGUI_BASE_DIR}/server.py
+ExecStopPost=/usr/bin/python3 ${WEBGUI_BASE_DIR}/server.py --reset-fans
 Restart=always
 RestartSec=5
 
@@ -260,6 +420,7 @@ EOF
 install_or_repair() {
   section "vLLM WebGUI installieren/reparieren"
   ensure_dependencies || return 1
+  configure_board_hwmon
   if nvidia_smi_ok; then
     if ! nvidia_container_toolkit_ok || ! docker_nvidia_runtime_ok; then
       if ask_yes_no "NVIDIA Container Toolkit/Docker Runtime fuer vLLM jetzt einrichten?" "y"; then
@@ -345,7 +506,15 @@ uninstall_webgui() {
   run_root systemctl disable --now vllm-webgui.service 2>/dev/null || true
   run_root rm -f "${WEBGUI_SERVICE}"
   run_root systemctl daemon-reload
+  if [[ -f "${BOARD_HWMON_MODULE_FILE}" ]] && ask_yes_no "nct6775-Systemstart-Eintrag dieses Skripts entfernen?" "n"; then
+    run_root rm -f "${BOARD_HWMON_MODULE_FILE}"
+    echo "nct6775-Systemstart-Eintrag entfernt; laufendes Modul bleibt geladen."
+  fi
   if ask_yes_no "WebGUI Dateien unter '${WEBGUI_BASE_DIR}' loeschen? (inkl. Config/HF-Cache)" "n"; then
+    if [[ -f "${WEBGUI_BASE_DIR}/psu_fan_active.json" ]]; then
+      echo "PSU-Ruecksetzmarker ist noch vorhanden. WebGUI-Dateien bleiben fuer die Wiederherstellung erhalten."
+      return 0
+    fi
     if [[ -n "${WEBGUI_BASE_DIR}" && "${WEBGUI_BASE_DIR}" == /opt/* && "${WEBGUI_BASE_DIR}" != "/opt" ]]; then
       run_root rm -rf --one-file-system "${WEBGUI_BASE_DIR}"
     else
@@ -364,6 +533,7 @@ main() {
     uninstall) uninstall_webgui ;;
     skip) echo "vLLM WebGUI: uebersprungen." ;;
   esac
+  configure_corsair_psu
   section "Fertig"
   scan_status
   echo "Start: chmod +x ./ai_desktop_server_vllm_webgui.sh && ./ai_desktop_server_vllm_webgui.sh"

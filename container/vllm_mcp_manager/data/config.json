@@ -1,0 +1,20 @@
+{
+  "base_url": "",
+  "model": "",
+  "enabled_tools": {
+    "analyze_image": true,
+    "compare_images": true,
+    "analyze_ui": true,
+    "extract_text": true,
+    "identify_components": true,
+    "ask_vision": true,
+    "review_code": true,
+    "analyze_error": true,
+    "suggest_css": true,
+    "compare_ui": true,
+    "check_accessibility": true,
+    "get_model_info": true,
+    "test_connection": true
+  }
+}
+

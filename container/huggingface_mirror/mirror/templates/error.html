@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Anfrage fehlgeschlagen · Hugging Face Mirror{% endblock %}
+{% block content %}
+<section class="panel form-panel">
+  <h1>Anfrage fehlgeschlagen</h1>
+  <p role="alert" class="message error">{{ error }}</p>
+  <a class="button" href="/">Zur Modellbibliothek</a>
+</section>
+{% endblock %}

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Hugging Face Mirror{% endblock %}</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/mirror.js" defer></script>
+</head>
+<body{% if refresh %} data-refresh{% endif %}>
+  <header class="topbar">
+    <div class="frame bar-inner">
+      <a class="brand" href="/" aria-label="Hugging Face Mirror, Startseite">
+        <span class="mark" aria-hidden="true">HF</span>
+        <span>Hugging Face <strong>Mirror</strong></span>
+      </a>
+      {% if user %}
+        <nav aria-label="Hauptnavigation">
+          <a href="/" {% if page == 'models' %}aria-current="page"{% endif %}>Modelle</a>
+          <a href="/konto" {% if page == 'account' %}aria-current="page"{% endif %}>Mein Konto</a>
+          {% if user.role == 'admin' %}
+            <a href="/verwaltung" {% if page == 'admin' %}aria-current="page"{% endif %}>Verwaltung</a>
+          {% endif %}
+        </nav>
+        <form class="logout" method="post" action="/logout">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <button class="button subtle" type="submit">Abmelden</button>
+        </form>
+      {% endif %}
+    </div>
+  </header>
+  <main class="frame {% block main_class %}{% endblock %}">
+    {% if notice %}<p role="status" class="message success">{{ notice }}</p>{% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="frame footer"><span>huggingface_mirror</span><code>v{{ version }}</code></footer>
+</body>
+</html>

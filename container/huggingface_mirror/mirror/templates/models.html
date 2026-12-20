@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf, model_options, status %}
+{% block title %}Modelle · Hugging Face Mirror{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Modellbibliothek</h1><p class="muted">Hugging-Face-Modelle auf deinem Server.</p></div>
+  {% if user.role == 'admin' %}<a class="button primary" href="#hinzufuegen">Modell hinzufügen</a>{% endif %}
+</header>
+
+{% if pause_until and user.role == 'admin' %}
+  <p role="status" class="message warning">Hugging Face begrenzt derzeit Anfragen. Die Warteschlange setzt ab {{ pause_until | date }} fort.</p>
+{% endif %}
+
+<section class="panel catalog" aria-labelledby="catalog">
+  <div class="section-head"><h2 id="catalog">Modelle</h2><span class="count">{{ models | length }}</span></div>
+  {% if models %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Repository</th><th>Status</th><th>Größe</th>
+          {% if user.role == 'admin' %}<th>Auto-Update</th><th>Modellzugriff</th>{% else %}<th>Dateien</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+      {% for model in models %}
+        <tr>
+          <td><a class="repo" href="/modelle/{{ model.id }}">{{ model.repo }}</a><code class="revision">{{ model.revision }}</code></td>
+          <td>
+            {{ status(model, statuses) }}
+            {% if model.status == 'running' and model.total_files %}<small class="row-sub">{{ model.progress_files }} / {{ model.total_files }} Dateien</small>{% endif %}
+          </td>
+          <td>{{ model.total_bytes | filesize if model.current_sha else '–' }}</td>
+          {% if user.role == 'admin' %}
+            <td>{{ 'An' if model.auto_update else 'Aus' }}</td>
+            <td>{{ access_labels[model.access] }}</td>
+          {% else %}<td>{{ model.file_count }}</td>{% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <div class="empty">
+      <h3>Keine Modelle vorhanden</h3>
+      {% if user.role == 'admin' %}<p class="muted">Füge eine Hugging-Face-URL oder Modell-ID hinzu.</p>{% endif %}
+    </div>
+  {% endif %}
+</section>
+
+{% if user.role == 'admin' %}
+<section class="panel form-panel" id="hinzufuegen">
+  <h2>Modell hinzufügen</h2>
+  <p class="muted">Der Mirror lädt das Repository mit allen Dateien der gewählten Revision.</p>
+  <form method="post" action="/modelle" class="stack">
+    {{ csrf(user) }}
+    <div class="fields source-fields">
+      <label>Hugging-Face-URL oder Modell-ID
+        <input name="source" placeholder="https://huggingface.co/organisation/modell" maxlength="700" required>
+      </label>
+      <label>Revision
+        <input name="revision" placeholder="main" maxlength="200" aria-describedby="revision-help">
+        <small id="revision-help">Leer übernimmt die Revision aus der URL oder <code>main</code>.</small>
+      </label>
+    </div>
+    {{ model_options(upstream, secret_token) }}
+    <div><button class="button primary" type="submit">Download einplanen</button></div>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

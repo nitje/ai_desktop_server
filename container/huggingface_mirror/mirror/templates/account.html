@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf, request_access %}
+{% block title %}Mein Konto · Hugging Face Mirror{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div><h1>Mein Konto</h1><p class="muted">{{ user.username }} · {{ 'Administrator' if user.role == 'admin' else 'Benutzer' }}</p></div>
+</header>
+{% if token %}
+  <section class="panel form-panel token-panel">
+    <h2>Neuer Mirror-Zugangstoken</h2>
+    <p class="muted">Kopiere den Token jetzt. Der vollständige Wert wird nur hier angezeigt.</p>
+    <div class="inline">
+      <input id="new-token" aria-label="Neuer Mirror-Zugangstoken" type="text" value="{{ token }}" readonly autocomplete="off" spellcheck="false">
+      <button class="button" data-copy="new-token" type="button">Kopieren</button>
+    </div>
+  </section>
+{% endif %}
+<section class="panel form-panel" id="zugangstokens">
+  <h2>Mirror-Zugangstokens</h2>
+  <p class="muted">Für <code>huggingface_hub</code> oder andere Clients. Sende den Token als <code>Authorization: Bearer …</code>.</p>
+  <label>Mirror-Endpunkt<input value="{{ endpoint }}" readonly></label>
+  {% if tokens %}
+    <ul class="item-list">
+    {% for item in tokens %}
+      <li><div><strong>{{ item.label }}</strong>
+          {% if item.model_id %}
+            <small>{{ item.repo }} · <code>{{ item.revision }}</code></small>
+          {% elif item.all_general_models %}
+            <small>Alle allgemein verfügbaren Modelle</small>
+          {% elif user.role == 'user' %}
+            <small>Alter Zugangstoken ohne Modellbindung · Gesperrt</small>
+          {% endif %}
+          <small>Erstellt am {{ item.created | date }}</small>
+        </div>
+        <form method="post" data-confirm="Diesen Zugangstoken widerrufen?">
+          {{ csrf(user) }}<input type="hidden" name="id" value="{{ item.id }}">
+          <button class="button danger" name="action" value="revoke">Widerrufen</button>
+        </form>
+      </li>
+    {% endfor %}
+    </ul>
+  {% endif %}
+  <form method="post" class="stack form-gap">
+    {{ csrf(user) }}
+    <div class="fields">
+      <label>Token-Bezeichnung<input name="label" placeholder="z. B. Laptop" maxlength="80" required></label>
+      {% if user.role == 'user' %}
+        <label>Zugriffsbereich
+          <select name="model_id">
+            <option value="" selected>Alle allgemein verfügbaren Modelle</option>
+            {% if approval_models %}
+              <optgroup label="Einzelmodelle mit persönlicher Freigabe">
+                {% for model in approval_models %}
+                  <option value="{{ model.id }}"{% if model.access_status != 'approved' %} disabled{% endif %}>{{ model.repo }} · {{ model.revision }} · {{ request_statuses.get(model.access_status, 'Antrag nötig') }}</option>
+                {% endfor %}
+              </optgroup>
+            {% endif %}
+          </select>
+        </label>
+      {% endif %}
+    </div>
+    <div><button class="button primary" name="action" value="create">Token erstellen</button></div>
+  </form>
+</section>
+{% if approval_models %}
+  <section class="panel form-panel" id="freigaben">
+    <h2>Modellfreigaben</h2>
+    <ul class="item-list">
+      {% for model in approval_models %}
+        <li class="member">
+          <div><a class="repo" href="/modelle/{{ model.id }}">{{ model.repo }}</a><code class="revision">{{ model.revision }}</code>
+            <small>{{ request_statuses.get(model.access_status, 'Freigabe erforderlich') }}</small>
+          </div>
+          {{ request_access(user, model.id, model.access_status) }}
+        </li>
+      {% endfor %}
+    </ul>
+  </section>
+{% endif %}
+<section class="panel form-panel">
+  <h2>Passwort ändern</h2>
+  <form method="post" class="stack">
+    {{ csrf(user) }}
+    <div class="fields">
+      <label>Aktuelles Passwort<input name="current" type="password" autocomplete="current-password" maxlength="1024" required></label>
+      <label>Neues Passwort<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
+    </div>
+    <div><button class="button" name="action" value="password">Passwort speichern</button></div>
+  </form>
+</section>
+{% endblock %}

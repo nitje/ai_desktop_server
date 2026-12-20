@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Anmelden · Hugging Face Mirror{% endblock %}
+{% block main_class %}login-main{% endblock %}
+{% block content %}
+<section class="panel login-panel">
+  <h1>Anmelden</h1>
+  <p class="muted">Melde dich an, um auf die Modellbibliothek zuzugreifen.</p>
+  {% if error %}<p role="alert" class="message error">{{ error }}</p>{% endif %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf" value="{{ nonce }}">
+    <label>Benutzername<input name="username" maxlength="40" autocomplete="username" required autofocus></label>
+    <label>Passwort<input type="password" name="password" maxlength="1024" autocomplete="current-password" required></label>
+    <button class="button primary" type="submit">Anmelden</button>
+  </form>
+</section>
+{% endblock %}

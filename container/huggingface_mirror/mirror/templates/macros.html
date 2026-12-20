@@ -1,0 +1,39 @@
+{% macro csrf(user) -%}
+  <input type="hidden" name="csrf" value="{{ user.csrf }}">
+{%- endmacro %}
+
+{% macro model_options(upstream, secret_token, model=none) %}
+  <div class="fields">
+    <label>Hugging-Face-Token
+      <select name="token">
+        <option value="">Öffentlicher Abruf</option>
+        {% if secret_token %}<option value="secret"{% if model and model.use_secret %} selected{% endif %}>Secret-Datei</option>{% endif %}
+        {% for token in upstream %}
+          <option value="{{ token.id }}"{% if model and model.token_id == token.id %} selected{% endif %}>{{ token.label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Modellzugriff
+      <select name="access">
+        {% for value, label in access_labels.items() %}
+          <option value="{{ value }}"{% if model and model.access == value %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      <small>Bei „Nach Sichtbarkeit der Quelle“ sind öffentliche Hugging-Face-Modelle allgemein verfügbar. Private und zugangsbeschränkte Modelle sind Administratoren vorbehalten.</small>
+    </label>
+  </div>
+  <label class="checkbox"><input type="checkbox" name="auto_update"{% if model and model.auto_update %} checked{% endif %}> Automatische Aktualisierung</label>
+{% endmacro %}
+
+{% macro status(model, statuses) -%}
+  <span class="status {{ model.status }}">{{ statuses[model.status] }}</span>
+{%- endmacro %}
+
+{% macro request_access(user, model_id, access_status) %}
+  {% if access_status in [none, 'denied', 'revoked'] %}
+    <form method="post" action="/konto">
+      {{ csrf(user) }}<input type="hidden" name="model_id" value="{{ model_id }}">
+      <button class="button" name="action" value="request_access">{{ 'Erneut beantragen' if access_status else 'Zugriff beantragen' }}</button>
+    </form>
+  {% endif %}
+{% endmacro %}

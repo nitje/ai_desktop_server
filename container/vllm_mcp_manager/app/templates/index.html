@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vLLM MCP Manager</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <div id="authOverlay" class="auth-overlay">
+    <form id="authForm" class="auth-panel">
+      <div class="brand-mark" aria-hidden="true">M</div>
+      <h1>vLLM MCP Manager</h1>
+      <label for="tokenInput">Zugriffstoken</label>
+      <input id="tokenInput" type="password" autocomplete="off" required autofocus>
+      <p id="authError" class="error-text" role="alert"></p>
+      <button type="submit" class="primary">Verbinden</button>
+    </form>
+  </div>
+
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">M</div>
+        <div>
+          <h1>vLLM MCP Manager</h1>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="connectionBadge" class="status-badge" aria-live="polite">Nicht verbunden</span>
+        <button id="logoutBtn" type="button" class="quiet">Abmelden</button>
+      </div>
+    </header>
+
+    <main>
+      <div id="notice" class="notice hidden" role="alert"></div>
+      <div class="dashboard-grid">
+        <section class="panel connection-panel" aria-labelledby="connectionTitle">
+          <div class="section-heading">
+            <h2 id="connectionTitle">vLLM-Verbindung</h2>
+            <span class="section-index">01</span>
+          </div>
+          <div class="field-row">
+            <label for="baseUrlInput">API Base URL</label>
+            <input id="baseUrlInput" type="url" placeholder="http://host.docker.internal:18011/v1" spellcheck="false">
+          </div>
+          <div class="field-row">
+            <label for="modelSelect">Modell</label>
+            <select id="modelSelect"><option value="">Modellliste laden</option></select>
+          </div>
+          <div class="connection-actions">
+            <button id="testConnectionBtn" type="button" class="secondary">Verbindung testen</button>
+            <button id="saveBtn" type="button" class="primary">Speichern</button>
+          </div>
+          <div class="endpoint-row">
+            <div>
+              <span class="micro-label">MCP-Endpunkt</span>
+              <code id="mcpUrl"></code>
+            </div>
+            <button id="copyUrlBtn" type="button" class="quiet">URL kopieren</button>
+          </div>
+        </section>
+
+        <section class="panel tools-panel" aria-labelledby="toolsTitle">
+          <div class="section-heading">
+            <h2 id="toolsTitle">MCP-Werkzeuge</h2>
+            <span id="toolCount" class="section-meta">0 aktiv</span>
+          </div>
+          <div id="toolGroups" class="tool-groups"></div>
+        </section>
+      </div>
+
+      <section class="panel test-panel" aria-labelledby="testTitle">
+        <div class="section-heading">
+          <h2 id="testTitle">Werkzeug testen</h2>
+          <span class="section-index">02</span>
+        </div>
+        <div class="test-grid">
+          <div class="test-inputs">
+            <label for="testToolSelect">Werkzeug</label>
+            <select id="testToolSelect"></select>
+            <div id="testFields" class="test-fields"></div>
+            <button id="runTestBtn" type="button" class="primary">Test starten</button>
+          </div>
+          <div class="test-output">
+            <div class="output-heading"><span>Ergebnis</span><span id="testState" class="micro-label">Bereit</span></div>
+            <pre id="testResult" aria-live="polite">Noch kein Test ausgefuehrt.</pre>
+          </div>
+        </div>
+      </section>
+
+      <section class="footer-grid" aria-label="Statistik und Protokoll">
+        <div class="panel stats-panel">
+          <div class="section-heading">
+            <h2>Statistik</h2>
+            <div class="heading-actions"><span class="section-index">03</span><button id="resetStatsBtn" type="button" class="quiet">Zuruecksetzen</button></div>
+          </div>
+          <div class="stats">
+            <div><span>Tool-Calls</span><strong id="statCalls">0</strong></div>
+            <div><span>Token</span><strong id="statTokens">0</strong></div>
+            <div><span>Fehler</span><strong id="statErrors">0</strong></div>
+          </div>
+        </div>
+        <div class="panel log-panel">
+          <div class="section-heading">
+            <h2>Aktivitaet</h2>
+            <div class="heading-actions"><button id="refreshLogsBtn" type="button" class="quiet">Aktualisieren</button><button id="resetLogsBtn" type="button" class="quiet">Zuruecksetzen</button></div>
+          </div>
+          <pre id="logOutput">Keine Eintraege.</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
+

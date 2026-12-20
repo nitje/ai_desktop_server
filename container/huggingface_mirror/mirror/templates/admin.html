@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf %}
+{% block title %}Verwaltung · Hugging Face Mirror{% endblock %}
+{% block content %}
+<header class="page-head"><div><h1>Verwaltung</h1><p class="muted">Benutzerkonten und Zugang zu Hugging Face.</p></div></header>
+<section class="panel form-panel" id="benutzer">
+  <h2>Benutzerkonten</h2>
+  <ul class="item-list">
+    {% for member in users %}
+      <li class="member user-member" id="benutzer-{{ member.id }}">
+        <div class="user-summary">
+          <div><strong>{{ member.username }}</strong>
+            <small>{{ 'Administrator' if member.role == 'admin' else 'Benutzer' }} · {{ 'Aktiv' if member.active else 'Deaktiviert' }}</small>
+          </div>
+          {% if member.id != user.id %}
+            <div class="account-actions">
+              <details>
+                <summary>Passwort zurücksetzen</summary>
+                <form method="post" class="stack compact">
+                  {{ csrf(user) }}<input type="hidden" name="id" value="{{ member.id }}">
+                  <label>Neues Passwort<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
+                  <button class="button" name="action" value="user_reset">Passwort setzen</button>
+                </form>
+              </details>
+              <form method="post"{% if member.active %} data-confirm="Dieses Konto deaktivieren und seine Tokens widerrufen?"{% endif %}>
+                {{ csrf(user) }}<input type="hidden" name="id" value="{{ member.id }}">
+                <button class="button {{ 'danger' if member.active else '' }}" name="action" value="user_toggle">{{ 'Deaktivieren' if member.active else 'Aktivieren' }}</button>
+              </form>
+            </div>
+          {% endif %}
+        </div>
+        {% set applications = access_requests.get(member.id, []) %}
+        {% if applications %}
+          {% set pending = applications | selectattr('status', 'equalto', 'pending') | list %}
+          <details class="user-requests"{% if pending %} open{% endif %}>
+            <summary>Modellfreigaben{% if pending %} · {{ pending | length }} offen{% endif %}</summary>
+            <ul class="item-list">
+              {% for entry in applications %}
+                <li class="member">
+                  <div><a class="repo" href="/modelle/{{ entry.model_id }}">{{ entry.repo }}</a><code class="revision">{{ entry.revision }}</code>
+                    <small>{{ request_statuses[entry.status] }}</small>
+                  </div>
+                  {% if member.active and entry.status in ['pending', 'approved'] %}
+                    <form method="post" class="account-actions"{% if entry.status == 'approved' %} data-confirm="Freigabe und zugehörige Zugangstokens widerrufen?"{% endif %}>
+                      {{ csrf(user) }}
+                      <input type="hidden" name="id" value="{{ member.id }}">
+                      <input type="hidden" name="model_id" value="{{ entry.model_id }}">
+                      {% if entry.status == 'pending' %}
+                        <button class="button primary" name="action" value="access_approve">Freigeben</button>
+                        <button class="button" name="action" value="access_deny">Ablehnen</button>
+                      {% else %}
+                        <button class="button danger" name="action" value="access_revoke">Freigabe entziehen</button>
+                      {% endif %}
+                    </form>
+                  {% endif %}
+                </li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+  <form method="post" class="stack form-gap">
+    {{ csrf(user) }}
+    <h3>Benutzer anlegen</h3>
+    <div class="fields three-fields">
+      <label>Benutzername<input name="username" maxlength="40" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,39}" autocomplete="off" required></label>
+      <label>Startpasswort<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required></label>
+      <label>Rolle<select name="role"><option value="user">Benutzer</option><option value="admin">Administrator</option></select></label>
+    </div>
+    <div><button class="button primary" name="action" value="user_create">Benutzer anlegen</button></div>
+  </form>
+</section>
+<section class="panel form-panel" id="hf">
+  <h2>Hugging-Face-Token-Tresor</h2>
+  <p class="muted">Wähle für private oder zugangsbeschränkte Modelle den passenden Hugging-Face-Lesetoken.</p>
+  {% if secret_token %}<p class="message success">Eine Token-Secret-Datei ist konfiguriert.</p>{% endif %}
+  {% if upstream %}
+    <ul class="item-list">
+    {% for item in upstream %}
+      <li class="member">
+        <div><strong>{{ item.label }}</strong><small>{{ item.assigned }} zugeordnete Modellrevisionen</small></div>
+        <div class="account-actions">
+          <details>
+            <summary>Token ersetzen</summary>
+            <form method="post" class="stack compact">
+              {{ csrf(user) }}<input type="hidden" name="id" value="{{ item.id }}">
+              <label>Neuer Hugging-Face-Token<input name="token" type="password" autocomplete="new-password" maxlength="503" required></label>
+              <button class="button" name="action" value="source_rotate">Token speichern</button>
+            </form>
+          </details>
+          {% if not item.assigned %}
+            <form method="post" data-confirm="Diesen Eintrag aus dem Tresor löschen?">
+              {{ csrf(user) }}<input type="hidden" name="id" value="{{ item.id }}">
+              <button class="button danger" name="action" value="source_delete">Löschen</button>
+            </form>
+          {% endif %}
+        </div>
+      </li>
+    {% endfor %}
+    </ul>
+  {% endif %}
+  <form method="post" class="stack form-gap">
+    {{ csrf(user) }}
+    <h3>Token speichern</h3>
+    <div class="fields">
+      <label>Bezeichnung<input name="label" placeholder="z. B. Modell-Lesezugriff" maxlength="80" required></label>
+      <label>Hugging-Face-Token<input name="token" type="password" autocomplete="new-password" placeholder="hf_…" maxlength="503" required></label>
+    </div>
+    <div><button class="button primary" name="action" value="source_create">Im Tresor speichern</button></div>
+  </form>
+</section>
+{% endblock %}

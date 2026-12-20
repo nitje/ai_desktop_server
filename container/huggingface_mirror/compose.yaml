@@ -1,0 +1,53 @@
+# Ma Ni - v0.0.1
+#
+# huggingface_mirror
+name: huggingface_mirror
+services:
+  huggingface_mirror:
+    # image: nitje/huggingface_mirror:latest
+    build:
+      context: .
+      args:
+        APP_VERSION: "${APP_VERSION:-0.0.1}"
+    image: huggingface_mirror:local
+    pull_policy: build
+    container_name: huggingface_mirror
+    restart: unless-stopped
+    init: true
+    environment:
+      PUID: "${PUID:-1000}"
+      PGID: "${PGID:-10}" # uGreen Admin: 10 | User: 100
+      HTTP_PORT: &http-port "${HTTP_PORT:-49002}"
+      HTTPS_PORT: &https-port "${HTTPS_PORT:-49003}"
+      HOST_HTTPS_PORT: "${HOST_HTTPS_PORT:-${HTTPS_PORT:-49003}}"
+      TLS_SAN: "${TLS_SAN:-DNS:localhost,IP:127.0.0.1}"
+      WEB_USERNAME: "${WEB_USERNAME:-}"
+      WEB_PASSWORD: "${WEB_PASSWORD:-}"
+      WEB_PASSWORD_FILE: "${WEB_PASSWORD_FILE:-}"
+      HF_TOKEN_FILE: "${HF_TOKEN_FILE:-}"
+      MIRROR_KEY_FILE: "${MIRROR_KEY_FILE:-}"
+      PUBLIC_URL: "${PUBLIC_URL:-}"
+      AUTO_UPDATE_HOURS: "${AUTO_UPDATE_HOURS:-24}"
+      MODEL_DIR: /models
+      TZ: "${TZ:-Europe/Berlin}"
+    ports:
+      - target: *http-port
+        published: "${HOST_HTTP_PORT:-${HTTP_PORT:-49002}}"
+      - target: *https-port
+        published: "${HOST_HTTPS_PORT:-${HTTPS_PORT:-49003}}"
+    volumes:
+      - ./root/.ssh:/root/.ssh:rw
+      - ./zertifikat:/app/zertifikat:rw
+      - huggingface_mirror:/xyz:rw
+      - "${MODEL_HOST_PATH:-./volume2/huggingface_mirror}:/models:rw"
+    network_mode: bridge
+    healthcheck:
+      test: ["CMD", "python", "-m", "mirror", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+volumes:
+  huggingface_mirror:
+    name: huggingface_mirror

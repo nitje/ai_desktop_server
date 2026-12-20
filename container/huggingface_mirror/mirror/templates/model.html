@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% from "macros.html" import csrf, model_options, status, request_access %}
+{% block title %}{{ model.repo }} · Hugging Face Mirror{% endblock %}
+{% block content %}
+<a class="back" href="/">← Modellbibliothek</a>
+<header class="page-head">
+  <div class="model-heading">
+    <h1>{{ model.repo }}</h1>
+    <div class="metadata"><code class="revision">{{ model.revision }}</code>{{ status(model, statuses) }}</div>
+  </div>
+  {% if user.role == 'admin' and model.status not in ['running', 'deleting'] %}
+    <form method="post">{{ csrf(user) }}<button class="button primary" name="action" value="refresh">Jetzt aktualisieren</button></form>
+  {% endif %}
+</header>
+{% if model.error and user.role == 'admin' %}<p class="message error" role="status">{{ model.error }}</p>{% endif %}
+{% if user.role == 'user' %}
+  <section class="panel form-panel">
+    <h2>Modellzugriff</h2>
+    {% if model.access == 'approval' %}
+      <p class="muted">{{ request_statuses.get(access_status, 'Freigabe erforderlich') }}</p>
+      {{ request_access(user, model.id, access_status) }}
+      {% if access_status == 'approved' %}
+        <p class="muted">Erstelle einen Zugangstoken für dieses Modell unter <a href="/konto#zugangstokens">Mein Konto</a>.</p>
+      {% endif %}
+    {% else %}
+      <p class="muted">Dieses Modell ist im Token „Alle allgemein verfügbaren Modelle“ unter <a href="/konto#zugangstokens">Mein Konto</a> enthalten.</p>
+    {% endif %}
+  </section>
+{% endif %}
+{% if model.status == 'running' %}
+  <section class="panel form-panel">
+    <h2>Download läuft</h2>
+    {% if model.total_files %}
+      <label class="progress-label">{{ model.progress_files }} / {{ model.total_files }} Dateien
+        <progress value="{{ model.progress_files }}" max="{{ model.total_files }}"></progress>
+      </label>
+    {% else %}<p class="muted">Repository wird geprüft.</p>{% endif %}
+  </section>
+{% endif %}
+{% if snapshot %}
+<section class="panel catalog">
+  <div class="section-head">
+    <h2>Dateien</h2><span class="count">{{ snapshot.file_count }}</span><span class="muted">{{ snapshot.total_bytes | filesize }}</span>
+  </div>
+  {% if user.role == 'admin' %}
+    <div class="file-meta">
+      <span>Commit <code>{{ snapshot.sha }}</code></span>
+      <span>NAS-Verzeichnis <code>{{ directory }}/{{ snapshot.sha }}</code></span>
+    </div>
+  {% endif %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Datei</th><th>Größe</th></tr></thead>
+      <tbody>
+      {% for path, file in files %}
+        <tr>
+          <td>
+            {% if user.role == 'admin' %}
+              <a class="file" href="/{{ model.repo }}/resolve/{{ snapshot.sha }}/{{ path.split('/') | map('urlquote') | join('/') }}">{{ path }}</a>
+            {% else %}<span class="file">{{ path }}</span>{% endif %}
+          </td>
+          <td>{{ file.size | filesize }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% if releases | length > 1 %}
+  <section class="panel form-panel">
+    <h2>Gespeicherte Commits</h2>
+    <ul class="release-list">{% for release in releases %}<li><code>{{ release.sha }}</code> <span class="muted">{{ release.created | date }}</span></li>{% endfor %}</ul>
+  </section>
+{% endif %}
+{% endif %}
+{% if user.role == 'admin' and model.status != 'deleting' %}
+<section class="panel form-panel">
+  <h2>Modelleinstellungen</h2>
+  {% if model.checked_at %}<p class="muted">Zuletzt geprüft am {{ model.checked_at | date }}{% if model.auto_update %} · Nächste Prüfung ab {{ model.due_at | date }}{% endif %}.</p>{% endif %}
+  <form method="post" class="stack">
+    {{ csrf(user) }}
+    {{ model_options(upstream, secret_token, model) }}
+    <div><button class="button" name="action" value="settings">Speichern</button></div>
+  </form>
+</section>
+<section class="panel form-panel danger-zone">
+  <h2>Modell löschen</h2>
+  <p class="muted">Löscht diese Revision samt gespeicherten Commits und Teildownloads vom Modelllaufwerk.</p>
+  <form method="post" data-confirm="Diese Modellkopie und alle zugehörigen Dateien löschen?">
+    {{ csrf(user) }}
+    <button class="button danger" name="action" value="delete">Modell löschen</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

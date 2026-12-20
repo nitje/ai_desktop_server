@@ -126,8 +126,26 @@ command_ok() {
   command -v "$1" >/dev/null 2>&1
 }
 
+disable_cdrom_apt_sources() {
+  local file backup
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [[ -f "${file}" ]] || continue
+    if grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:' "${file}"; then
+      backup="${file}.ai-desktop-server.bak.$(date +%Y%m%d%H%M%S).$$"
+      echo "Deaktiviere veraltete CD/DVD-APT-Quelle in ${file} (Backup: ${backup})."
+      run_root cp -a -- "${file}" "${backup}"
+      run_root sed -i -E '/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:/ s/^/# /' "${file}"
+    fi
+  done
+}
+
+apt_run() {
+  disable_cdrom_apt_sources
+  run_root env DEBIAN_FRONTEND=noninteractive apt-get "$@"
+}
+
 apt_install() {
-  run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+  apt_run install -y "$@"
 }
 
 service_exists() {
@@ -579,7 +597,7 @@ configure_nvidia_container_toolkit() {
     run_root install -m 0644 "${signed_list_tmp}" /etc/apt/sources.list.d/nvidia-container-toolkit.list
 
     rm -f "${key_tmp}" "${list_tmp}" "${signed_list_tmp}"
-    run_root apt-get update
+    apt_run update
     apt_install nvidia-container-toolkit
   else
     echo "NVIDIA Container Toolkit ist installiert."

@@ -55,7 +55,7 @@ ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
 <br><br><br>
 # Aktualisierungen in v0.62 (nur ein Versionssprung)<br>
 - Lüftersteuerung<br><br>
-- CONTAINER: vllm MCP Manager<br><br>
+- CONTAINER: vllm MCP Manager - am besten hinter NPM mit gültigen Zertifikat als Beispiel verlangt "Craft Anything" https<br><br>
 - CONTAINER: Hugging Face Mirror - am besten hinter NPM mit gültigen Zertifikat dann muss kein Pfad angegeben werden<br><br>
 - Mit HOTFIX: 2026-12-04-hwmon-psu-filter
 <br><br><br>
@@ -85,4 +85,6 @@ Sytemauslastung & Settings:
 <br>
 Oberfläche erweitert:
 <img src="https://interceptor.marconitschke.de/attachment.php?aid=872" alt="ai_desktop_server_rtx6000pro_workstation_new">
+<br>
+<img src="https://interceptor.marconitschke.de/attachment.php?aid=873" alt="ai_desktop_server_rtx6000pro_workstation_mcp">
 <br>

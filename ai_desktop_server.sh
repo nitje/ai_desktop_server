@@ -5,7 +5,7 @@ IFS=$'\n\t'
 ROOT_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PATH="${ROOT_PATH}:${PATH:-}"
 
-EXPECTED_DEBIAN_VERSION="13.5"
+EXPECTED_DEBIAN_VERSION="13.8"
 EXPECTED_DEBIAN_MAJOR="13"
 EXPECTED_ARCH="amd64"
 
@@ -235,20 +235,37 @@ print_comfy_webui_urls() {
   echo "Bild-API Beispiel: ${lan_url}api/view?filename=DATEI.png&type=output&subfolder=ORDNER"
 }
 
+disable_cdrom_apt_sources() {
+  local file backup
+  for file in /etc/apt/sources.list /etc/apt/sources.list.d/*.list; do
+    [[ -f "${file}" ]] || continue
+    if grep -Eq '^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:' "${file}"; then
+      backup="${file}.ai-desktop-server.bak.$(date +%Y%m%d%H%M%S).$$"
+      echo "Deaktiviere veraltete CD/DVD-APT-Quelle in ${file} (Backup: ${backup})."
+      run_root cp -a -- "${file}" "${backup}"
+      run_root sed -i -E '/^[[:space:]]*deb(-src)?[[:space:]]+(\[[^]]+\][[:space:]]+)?cdrom:/ s/^/# /' "${file}"
+    fi
+  done
+}
+
 apt_update() {
+  disable_cdrom_apt_sources
   run_root apt-get update
 }
 
 apt_install() {
+  disable_cdrom_apt_sources
   run_root env DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
 }
 
 apt_remove() {
+  disable_cdrom_apt_sources
   run_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y "$@"
   run_root env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
 }
 
 apt_purge() {
+  disable_cdrom_apt_sources
   run_root env DEBIAN_FRONTEND=noninteractive apt-get purge -y "$@"
   run_root env DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
 }
@@ -465,16 +482,13 @@ check_operating_system() {
   arch="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 
   echo "Gefunden: ID=${os_id:-unbekannt}, VERSION_ID=${version_id:-unbekannt}, Debian=${debian_version:-unbekannt}, Codename=${version_codename:-unbekannt}, Arch=${arch}"
-  echo "Erwartet: debian-${EXPECTED_DEBIAN_VERSION}.0-${EXPECTED_ARCH}-DVD-1.iso bzw. Debian ${EXPECTED_DEBIAN_VERSION}.x ${EXPECTED_ARCH}"
+  echo "Erwartet: Debian ${EXPECTED_DEBIAN_VERSION} oder neuer (Debian 13/Trixie, ${EXPECTED_ARCH})"
 
   local ok="yes"
-  if [[ "${os_id}" != "debian" ]]; then
+  if [[ "${os_id}" != "debian" || "${version_id}" != "${EXPECTED_DEBIAN_MAJOR}" || "${version_codename}" != "trixie" ]]; then
     ok="no"
   fi
-  if [[ "${version_id}" != "${EXPECTED_DEBIAN_MAJOR}" && "${debian_version}" != ${EXPECTED_DEBIAN_VERSION}* ]]; then
-    ok="no"
-  fi
-  if [[ "${debian_version}" != ${EXPECTED_DEBIAN_VERSION}* ]]; then
+  if ! dpkg --compare-versions "${debian_version:-0}" ge "${EXPECTED_DEBIAN_VERSION}"; then
     ok="no"
   fi
   if [[ "${arch}" != "${EXPECTED_ARCH}" ]]; then
@@ -688,7 +702,7 @@ uninstall_openoffice() {
 
 install_vscode() {
   section "Visual Studio Code installieren/reparieren"
-  apt_install curl wget gpg apt-transport-https ca-certificates
+  apt_install curl wget gpg ca-certificates
   local key_tmp
   key_tmp="$(mktemp)"
   run_root curl -fsSL https://packages.microsoft.com/keys/microsoft.asc -o "${key_tmp}"
@@ -1599,6 +1613,53 @@ test_comfyui_start() {
   return 1
 }
 
+update_comfy_git_checkout() {
+  local target_dir="$1"
+  local remote_commit
+  local tracked_changes
+  local backup_branch
+
+  if run_user git -C "${target_dir}" symbolic-ref --quiet HEAD >/dev/null; then
+    if ! run_user git -C "${target_dir}" pull --ff-only; then
+      echo "${target_dir}: Git-Aktualisierung fehlgeschlagen. Branch und lokale Aenderungen pruefen."
+      return 1
+    fi
+  else
+    echo "${target_dir}: Detached HEAD erkannt; pruefe den Default-Branch auf origin."
+    run_user git -C "${target_dir}" fetch origin HEAD
+    remote_commit="$(run_user git -C "${target_dir}" rev-parse --verify 'FETCH_HEAD^{commit}')"
+
+    if run_user git -C "${target_dir}" merge-base --is-ancestor HEAD "${remote_commit}"; then
+      run_user git -C "${target_dir}" merge --ff-only "${remote_commit}"
+      return 0
+    fi
+    if run_user git -C "${target_dir}" merge-base --is-ancestor "${remote_commit}" HEAD; then
+      echo "${target_dir}: Lokaler Stand enthaelt bereits den Remote-Stand; keine Aktualisierung noetig."
+      return 0
+    fi
+
+    echo "${target_dir}: Lokaler und aktueller Remote-Stand sind auseinander gelaufen."
+    tracked_changes="$(run_user git -C "${target_dir}" status --porcelain --untracked-files=no)"
+    if [[ -n "${tracked_changes}" ]]; then
+      echo "Getrackte Dateien wurden lokal geaendert. Bitte diese Aenderungen erst sichern; der Checkout bleibt unveraendert."
+      return 1
+    fi
+    echo "Der aktuelle Commit kann vor einem Wechsel in einem Backup-Branch gesichert werden."
+    if ! ask_yes_no "Alten Stand sichern und zum aktuellen origin-Stand wechseln?" "n"; then
+      echo "Git-Checkout bleibt unveraendert."
+      return 1
+    fi
+
+    backup_branch="backup/ai-desktop-server-$(date +%Y%m%d-%H%M%S)-${RANDOM}"
+    run_user git -C "${target_dir}" branch "${backup_branch}" HEAD
+    if ! run_user git -C "${target_dir}" switch --detach "${remote_commit}"; then
+      echo "Wechsel fehlgeschlagen, z.B. wegen ungetrackter Dateien. Der bisherige Commit ist gesichert unter ${backup_branch}."
+      return 1
+    fi
+    echo "Bisheriger Commit gesichert unter ${backup_branch}."
+  fi
+}
+
 install_or_update_comfy_custom_node() {
   local name="$1"
   local repo_url="$2"
@@ -1608,7 +1669,7 @@ install_or_update_comfy_custom_node() {
 
   if [[ -d "${target_dir}/.git" ]]; then
     echo "${name}: aktualisiere ${target_dir}"
-    run_user git -C "${target_dir}" pull --ff-only
+    update_comfy_git_checkout "${target_dir}"
   elif [[ -e "${target_dir}" ]]; then
     echo "${name}: ${target_dir} existiert, ist aber kein Git-Checkout."
     echo "Bitte sichern/verschieben oder den Ordner manuell entfernen."
@@ -1865,7 +1926,7 @@ install_comfyui() {
   run_root install -d -o "${TARGET_USER}" -g "${TARGET_GROUP}" -m 0755 "${AI_BASE_DIR}"
 
   if [[ -d "${COMFY_DIR}/.git" ]]; then
-    run_user git -C "${COMFY_DIR}" pull --ff-only
+    update_comfy_git_checkout "${COMFY_DIR}"
   elif [[ -e "${COMFY_DIR}" ]]; then
     echo "${COMFY_DIR} existiert, ist aber kein Git-Checkout."
     echo "Bitte sichern/verschieben oder COMFY_DIR anders setzen."
@@ -2417,6 +2478,7 @@ main() {
   need_sudo
   configure_app_name
   check_operating_system
+  disable_cdrom_apt_sources
   check_nvidia_post_reboot_marker
   offer_update_upgrade
   scan_status

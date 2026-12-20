@@ -1,8 +1,8 @@
-# ai_desktop_server v0.60
-ai_desktop_server with vllm-webgui(docker) | LM Studio | VS Code | ComfyUI | OpenWebui | Ollama | unsloth ... RTX 6000 Pro Workstation optimized
+# ai_desktop_server v0.62
+ai_desktop_server with vllm-webgui(docker) | LM Studio | VS Code | ComfyUI | OpenWebui | Ollama | unsloth | vllm mcp manager | huggingface mirror ... RTX 6000 Pro Workstation optimized
 <br><br><br>
 Vorraussetzung:<br>
-Debian 13.5 mit Desktop gnome ist Vorinstalliert
+Debian 13.5/13.8 mit Desktop gnome ist Vorinstalliert
 <br><br>
 Video zum Setup: https://youtu.be/MUCXDlkUb0w
 <br>
@@ -16,6 +16,8 @@ GGUF option hinzugefügt ist aber in BETA
 <br>
 # Update/Aktualisieren:
 Alle Dateien überschreiben und beim ausführen die auswahl "Reparieren/aktualisieren" nutzen.
+# Das Script "ai_desktop_server_vllm.sh" wird nicht mehr genutzt.
+# Es ist auf meine Hardware angepasst RTX6000Pro mit Mainboard(ASUS ROG Strix Z590-E Gaming WiFi) und Netzteil(Corsair HX1500i), gebt die Dateien euren AI-Agent um es auf eure Hardware anzupassen oder Fehler die unweiglich entstehen durch Betriebsystem oder App Updates zu korrigieren.
 <br>
 <br>
 <br>
@@ -31,6 +33,12 @@ vLLM Zusatzargumente:
 
 --gpu-memory-utilization 0.88 --max-model-len 131072 --max-num-seqs 1 --max-num-batched-tokens 8192 --enable-auto-tool-choice --tool-call-parser qwen3_coder
 <br>
+# meta-models/Muse-Glimmer-1.5-30B-NVFP4 #
+<br>
+ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
+
+--gpu-memory-utilization 0.55 --max-model-len auto --max-num-seqs 2 --max-num-batched-tokens 8192 --trust-remote-code --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser muse --reasoning-parser muse --generation-config auto --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15}' --kv-cache-dtype nvfp4_swa_fp8
+<br>
 # optional:
 
 --max-num-seqs 2
@@ -45,11 +53,13 @@ vLLM Zusatzargumente:
 
 --kv-cache-dtype fp8_e4m3
 <br><br><br>
-# Aktualisierungen in v0.60 (nur ein Versionssprung)<br>
-- Design Anpassung beim Bearbeiten mit ausgeblendeten "Container anlegen / bearbeiten"<br><br>
-- Design Anpassung in Container-Card für externe Container die nichts mit vllm zu tun haben als beispiel "ai_desktop_server_container.sh"<br><br>
-- Mit HOTFIX: 2026-07-25-external-containers
+# Aktualisierungen in v0.62 (nur ein Versionssprung)<br>
+- Lüftersteuerung<br><br>
+- CONTAINER: vllm MCP Manager<br><br>
+- CONTAINER: Hugging Face Mirror - am besten hinter NPM mit gültigen Zertifikat dann muss kein Pfad angegeben werden<br><br>
+- Mit HOTFIX: 2026-12-04-hwmon-psu-filter
 <br><br><br>
+
 # Bilder:
 <br>
 ComfyUi:

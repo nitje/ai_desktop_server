@@ -35,23 +35,14 @@ vLLM Zusatzargumente:
 <br>
 # meta-models/Muse-Glimmer-1.5-30B-NVFP4 #
 <br>
-ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
+
+# ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
+
 <br><br>
 --gpu-memory-utilization 0.55 --max-model-len auto --max-num-seqs 2 --max-num-batched-tokens 8192 --trust-remote-code --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser muse --reasoning-parser muse --generation-config auto --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15}' --kv-cache-dtype nvfp4_swa_fp8
 <br><br><br><br>
-# optional:
 
---max-num-seqs 2
 
---enable-reasoning
-
---reasoning-parser qwen3
-
---enable-force-include-usage
-
---kv-cache-dtype fp8
-
---kv-cache-dtype fp8_e4m3
 <br><br><br>
 # Aktualisierungen in v0.62 (nur ein Versionssprung)<br>
 - Lüftersteuerung<br><br>

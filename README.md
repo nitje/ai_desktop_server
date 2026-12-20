@@ -46,7 +46,7 @@ ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
 # Aktualisierungen in v0.62 (nur ein Versionssprung)<br>
 - Lüftersteuerung<br><br>
 - CONTAINER: vllm MCP Manager - am besten hinter NPM mit gültigen Zertifikat als Beispiel verlangt "Craft Anything" https<br><br>
-- CONTAINER: Hugging Face Mirror - am besten hinter NPM mit gültigen Zertifikat dann muss kein Pfad angegeben werden<br><br>
+- CONTAINER: Hugging Face Mirror - am besten hinter NPM mit gültigen Zertifikat dann muss kein Pfad angegeben werden in vllm_webgui<br><br>
 - Mit HOTFIX: 2026-12-04-hwmon-psu-filter
 <br><br><br>
 

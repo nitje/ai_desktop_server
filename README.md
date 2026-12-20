@@ -36,7 +36,7 @@ vLLM Zusatzargumente:
 # meta-models/Muse-Glimmer-1.5-30B-NVFP4 #
 <br>
 ACHTUNG DOCKER IMAGE == vllm/vllm-openai:muse-glimmer-15
-
+<br><br>
 --gpu-memory-utilization 0.55 --max-model-len auto --max-num-seqs 2 --max-num-batched-tokens 8192 --trust-remote-code --enable-prefix-caching --enable-auto-tool-choice --tool-call-parser muse --reasoning-parser muse --generation-config auto --speculative-config '{"method":"dflash","model":"meta-models/Muse-Glimmer-1.5-30B-NVFP4-assistant","num_speculative_tokens":15}' --kv-cache-dtype nvfp4_swa_fp8
 <br>
 # optional:
@@ -82,4 +82,7 @@ Startzeit:
 <br><br>
 Sytemauslastung & Settings:
 <img src="https://interceptor.marconitschke.de/attachment.php?aid=833" alt="ai_desktop_server_rtx6000pro_workstation_display_system_load">
+<br>
+Oberfläche erweitert:
+<img src="https://interceptor.marconitschke.de/attachment.php?aid=872" alt="ai_desktop_server_rtx6000pro_workstation_new">
 <br>
